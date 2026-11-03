@@ -1,4 +1,13 @@
+{{- $env := dict -}}
+{{- $settingsPath := printf "%s/.claude/settings.json" .chezmoi.homeDir -}}
+{{- if stat $settingsPath -}}
+{{- $env = get (include $settingsPath | fromJson) "env" | default dict -}}
+{{- end -}}
+{{- $calmPath := printf "%s/.claude/mods/calm" .chezmoi.homeDir -}}
+{{- $pluginDirs := splitList ":" (get $env "CLAUDE_CODE_PLUGIN_DIRS" | default "") -}}
+{{- $_ := set $env "CLAUDE_CODE_PLUGIN_DIRS" (append $pluginDirs $calmPath | compact | uniq | join ":") -}}
 {
+  "env": {{ $env | toJson }},
   "model": "claude-fable-5-1",
   "permissions": {
 {{- if or (eq .machine_type "linux-dev") (eq .machine_type "mac-dev") (eq .machine_type "dgx-spark") }}
