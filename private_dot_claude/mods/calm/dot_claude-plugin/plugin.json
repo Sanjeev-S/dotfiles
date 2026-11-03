@@ -1,0 +1,5 @@
+{
+  "name": "calm",
+  "version": "0.1.0",
+  "description": "Conversation-only transcript: hides tool rows and mid-turn working notes on screen; /calm toggles. Display only, never changes what the model reads."
+}

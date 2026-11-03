@@ -4,6 +4,11 @@
 input=$(cat)
 
 model=$(echo "$input" | jq -r '.model.display_name // "--"')
+calm=""
+calm_file="$HOME/.claude/calm-statusline"
+if [ -f "$calm_file" ] && [ ! -L "$calm_file" ] && [ "$(head -c 8 "$calm_file")" = "on" ]; then
+    calm=$(printf ' \033[90m·\033[0m \033[38;5;79mcalm\033[0m')
+fi
 pct=$(echo "$input" | jq -r '.context_window.used_percentage // 0' | xargs printf '%.0f')
 in_tok=$(echo "$input" | jq -r '.context_window.total_input_tokens // 0')
 out_tok=$(echo "$input" | jq -r '.context_window.total_output_tokens // 0')
@@ -28,4 +33,4 @@ fmt_tokens() {
   }'
 }
 
-echo "${repo_branch}$model | ctx: ${pct}% | $(fmt_tokens "$in_tok") in / $(fmt_tokens "$out_tok") out"
+printf '%s%s%s | ctx: %s%% | %s in / %s out\n' "$repo_branch" "$model" "$calm" "$pct" "$(fmt_tokens "$in_tok")" "$(fmt_tokens "$out_tok")"
