@@ -1,0 +1,7 @@
+# Keys allowed to ssh into this machine as this user. Managed by chezmoi —
+# add keys here, not by hand on the box. Public keys are not secrets.
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM7UFblY3Ruks3HMyZnLjNfXHXW3jP7x7OpfwBmh3RrG sanjeev-dev
+{{ if and (eq .machine_type "linux-dev") (eq .chezmoi.hostname "ubuntu-16gb-hel1-1") (eq .chezmoi.username "root") -}}
+# Always-on Mac mini bridge; scoped to the approved Hetzner root account.
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICXIuQIK5WhiXmjnp/YgySVjPI1YYk6KnTxg60qYKwQS macmini-hetzner-bridge
+{{ end -}}
