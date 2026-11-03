@@ -8,6 +8,7 @@
 {{- $_ := set $env "CLAUDE_CODE_PLUGIN_DIRS" (append $pluginDirs $calmPath | compact | uniq | join ":") -}}
 {
   "env": {{ $env | toJson }},
+  "theme": "custom:sanjeev",
   "model": "claude-fable-5-1",
   "permissions": {
 {{- if or (eq .machine_type "linux-dev") (eq .machine_type "mac-dev") (eq .machine_type "dgx-spark") }}
@@ -81,6 +82,7 @@
   },
   "statusLine": {
     "type": "command",
-    "command": "~/.claude/statusline.sh"
+    "command": "~/.claude/statusline.sh",
+    "refreshInterval": 10
   }
 }

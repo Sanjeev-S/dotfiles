@@ -11,6 +11,7 @@ function setup(on: On, stored: unknown = undefined) {
     toasts: [] as string[],
     redraws: 0,
     commands: [] as unknown[],
+    delegatedProps: [] as unknown[],
     messages: [] as SessionMessage[],
     failRead: false,
     failSave: false,
@@ -54,7 +55,10 @@ function setup(on: On, stored: unknown = undefined) {
   on("ui.toast", (_, e) => { log.toasts.push(e.text); return { value: undefined }; });
   on("ui.invalidate", () => { log.redraws++; return { value: undefined }; });
   on("session.start", (_, e) => ({ cwd: e.cwd }));
-  on("ui.render", ($, e) => $.ui.resolve(e).Text({ children: "normal" }));
+  on("ui.render", ($, e) => {
+    log.delegatedProps.push(e.props);
+    return $.ui.resolve(e).Text({ children: "normal" });
+  });
   on("turn.step", async function* () {
     for (const chunk of log.chunks) {
       yield chunk;
@@ -156,6 +160,18 @@ test("user messages and final replies stay visible", async ($, on) => {
   await visible($, "UserMessage");
   await visible($, "UserMessage", { text: "Checking now." });
   expect(log.redraws).toBe(0);
+});
+
+test("user-message props reach normal rendering unchanged with Calm on and off", async ($, on) => {
+  const log = setup(on);
+  const userProps = { text: "Keep my theme and text.", origin: { kind: "user" }, isExpanded: false };
+  for (const enabled of [true, false]) {
+    if (!enabled) await toggle($);
+    for (const surface of ["terminal", "desktop"] as const) {
+      await visible($, "UserMessage", userProps, surface);
+      expect(log.delegatedProps[log.delegatedProps.length - 1]).toEqual(userProps);
+    }
+  }
 });
 
 test("brief trimmed notes hide; 240 characters and internal newlines stay visible", async ($, on) => {

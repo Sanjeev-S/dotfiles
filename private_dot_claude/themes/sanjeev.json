@@ -1,0 +1,8 @@
+{
+  "name": "Sanjeev",
+  "base": "dark",
+  "overrides": {
+    "userMessageBackground": "#3b1d3b",
+    "userMessageBackgroundHover": "#4f2a4f"
+  }
+}
