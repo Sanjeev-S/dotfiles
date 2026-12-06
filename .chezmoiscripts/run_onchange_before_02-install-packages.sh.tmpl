@@ -7,7 +7,9 @@ brew install mosh jq gh starship terminal-notifier ripgrep bat glow git-delta he
 # et is in homebrew/core now — avoid the MisterTea/et tap, whose untrusted-tap
 # status makes `brew autoremove` orphan et's deps (libsodium, curl). See b83724b era.
 brew install et
-brew install --cask iterm2
+# Guard: reinstalling an existing cask upgrades it, which quits the running app
+# and needs sudo that unattended runs cannot give.
+[ -d /Applications/iTerm.app ] || brew install --cask iterm2
 [ -d /Applications/Ghostty.app ] || brew install --cask ghostty
 brew install --cask font-jetbrains-mono-nerd-font
 brew install --cask 1password-cli
