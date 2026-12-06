@@ -44,24 +44,54 @@ if [ "$force" -eq 0 ] && [ -f "$LAST_SUCCESS" ]; then
   fi
 fi
 
-exec > >(tee "$RUN_LOG") 2>&1
+# tee must not inherit the lock: it lives as long as anything holds our
+# stdout, so a process a step leaves behind would keep the lock through tee
+# and every later run would skip with exit 0.
+exec > >(exec 9>&-; exec tee "$RUN_LOG") 2>&1
 
 export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"
 [ -f "$HOME/.config/dotfiles/.env" ] && . "$HOME/.config/dotfiles/.env"
+
+# Unattended runs kill a step that outlives this, so one stalled download
+# cannot block every later run. Runs from a terminal are left to Ctrl-C:
+# a backgrounded step could not prompt there.
+STEP_TIMEOUT="${DOTUP_STEP_TIMEOUT:-1200}"
 
 echo "==> dotup starting at $(date -u +%Y-%m-%dT%H:%M:%SZ) on $(hostname)"
 
 failed=()
 
 run_step() {
-  local name="$1"; shift
+  local name="$1" rc pid watchdog; shift
   echo "==> [$name] $*"
   # Close the lock for the step: daemons it spawns (op daemon) outlive dotup
   # and would otherwise hold the lock, skipping every later run.
-  if "$@" 9>&-; then
+  if [ -t 0 ]; then
+    "$@" 9>&-
+    rc=$?
+  else
+    # Job control gives the step and the watchdog their own process groups,
+    # so a timeout can kill the step's whole tree.
+    set -m
+    "$@" 9>&- </dev/null &
+    pid=$!
+    (
+      sleep "$STEP_TIMEOUT"
+      echo "==> [$name] timed out after ${STEP_TIMEOUT}s"
+      kill -TERM -- "-$pid" 2>/dev/null
+      sleep 5
+      kill -KILL -- "-$pid" 2>/dev/null
+    ) 9>&- </dev/null &
+    watchdog=$!
+    set +m
+    wait "$pid"
+    rc=$?
+    kill -TERM -- "-$watchdog" 2>/dev/null
+    wait "$watchdog" 2>/dev/null
+  fi
+  if [ "$rc" -eq 0 ]; then
     echo "==> [$name] ok"
   else
-    local rc=$?
     echo "==> [$name] FAILED (exit $rc)"
     failed+=("$name")
     return "$rc"
@@ -146,9 +176,24 @@ if [ ${#failed[@]} -eq 0 ]; then
 fi
 
 failed_csv=$(IFS=,; echo "${failed[*]}")
+previous_failed=""
+[ -f "$LAST_FAILURE" ] && \
+  previous_failed=$(sed -n 's/.*"failed":"\([^"]*\)".*/\1/p' "$LAST_FAILURE")
 ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 printf '{"timestamp":"%s","host":"%s","failed":"%s","log":"%s"}\n' \
   "$ts" "$(hostname)" "$failed_csv" "$RUN_LOG" > "$LAST_FAILURE"
 
 echo "==> dotup failed: $failed_csv"
+
+# The zsh banner stays the durable signal (ADR 0001), but nobody opens a shell
+# on a headless box. Push once per new failure, not on every hourly retry.
+if [ "$failed_csv" != "$previous_failed" ]; then
+  (
+    [ -f "$HOME/.config/dotfiles/secrets.sh" ] && . "$HOME/.config/dotfiles/secrets.sh"
+    [ -n "${NTFY_TOPIC:-}" ] || exit 0
+    curl -fsS --max-time 10 -d "dotup failed on $(hostname -s): $failed_csv" \
+      -H "Title: dotup failed" -H "Priority: high" -H "Tags: warning" \
+      "https://ntfy.sh/${NTFY_TOPIC}" >/dev/null
+  ) 9>&- || echo "==> ntfy push failed"
+fi
 exit 1

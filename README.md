@@ -239,7 +239,7 @@ tailnet, and connect from a signed-in device:
 ssh dgx-spark
 ```
 
-Or one-command: `dgx-spark-connect` (et + tmux -CC), `dgx-spark-herdr` / `dgx-spark-herdr-native` for herdr.
+Or one-command: `dgx-spark-connect` (et + tmux -CC). In Herdr, `dgx-spark` is a saved machine.
 
 Tailscale authentication is deliberately not automated: no reusable auth key is
 stored in this repo. If the tailnet uses a custom access policy, it must permit both

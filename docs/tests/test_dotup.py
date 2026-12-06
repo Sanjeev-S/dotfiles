@@ -41,13 +41,21 @@ case "$1" in
 esac
 ''')
         self.write_command("curl", '''
+if [[ "$*" == *ntfy.sh* ]]; then
+  echo "$*" >> "$FIXTURE/ntfy-calls"
+  exit 0
+fi
 if [ -e "$FIXTURE/fail" ] && [[ "$*" == *claude.ai* ]]; then
   echo 'exit 9'
 else
   echo 'exit 0'
 fi
 ''')
-        self.env = dict(os.environ, FIXTURE=str(self.root),
+        secrets = self.root / ".config/dotfiles/secrets.sh"
+        secrets.parent.mkdir(parents=True)
+        secrets.write_text("export NTFY_TOPIC=test-topic\n")
+        # Short, so a watchdog orphaned by a killed run does not linger.
+        self.env = dict(os.environ, FIXTURE=str(self.root), DOTUP_STEP_TIMEOUT="20",
                         SHELL="/bin/zsh", ZSH_CUSTOM=str(self.root / ".oh-my-zsh/custom"),
                         COMPOSIO_INSTALL_DIR=str(self.root / ".composio"),
                         PATH=f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin")
@@ -61,7 +69,8 @@ fi
 
     def run_dotup(self, *args):
         process = subprocess.Popen(["/bin/bash", str(self.script), *args],
-                                   env=self.env, text=True, stdout=subprocess.PIPE,
+                                   env=self.env, text=True, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, start_new_session=True)
         try:
             out, err = process.communicate(timeout=3)
@@ -74,7 +83,8 @@ fi
     def start_blocked(self):
         (self.root / "hold").touch()
         process = subprocess.Popen(["/bin/bash", str(self.script), "--force"],
-                                   env=self.env, stdout=subprocess.DEVNULL,
+                                   env=self.env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL,
                                    start_new_session=True)
 
@@ -132,6 +142,42 @@ fi
     def calls(self, name):
         path = self.root / f"{name}-calls"
         return path.read_text().splitlines() if path.exists() else []
+
+    def test_process_left_behind_by_a_step_does_not_hold_the_lock(self):
+        # The orphan keeps dotup's stdout open, which keeps tee alive.
+        self.write_command("sync-skills", '''
+[ -e "$FIXTURE/orphan" ] && { sleep 8 & }
+exit 0
+''')
+        (self.root / "orphan").touch()
+        first = subprocess.run(["/bin/bash", str(self.script), "--force"], env=self.env,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=5)
+        self.assertEqual(first.returncode, 0)
+        (self.root / "orphan").unlink()
+        second = self.run_dotup("--force")
+        self.assertNotIn("another run is active", second.stdout)
+        self.assertIn("==> dotup ok", second.stdout)
+
+    def test_stalled_step_is_killed_and_reported(self):
+        self.write_command("secrets-refresh", "sleep 30\n")
+        self.env["DOTUP_STEP_TIMEOUT"] = "1"
+        result = self.run_dotup("--force")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[secrets] timed out after 1s", result.stdout)
+        self.assertIn('"failed":"secrets"', (self.state / "last-failure").read_text())
+        # Later steps still ran.
+        self.assertIn("prune -y node npm:@openai/codex", self.calls("mise"))
+
+    def test_new_failure_pushes_once(self):
+        (self.root / "fail").touch()
+        self.assertEqual(self.run_dotup("--force").returncode, 1)
+        self.assertEqual(len(self.calls("ntfy")), 1)
+        self.assertIn("dotup failed on", self.calls("ntfy")[0])
+        self.assertIn("ntfy.sh/test-topic", self.calls("ntfy")[0])
+        # The hourly retry of the same failure stays quiet.
+        self.assertEqual(self.run_dotup("--force").returncode, 1)
+        self.assertEqual(len(self.calls("ntfy")), 1)
 
     def test_node_and_codex_upgrade_without_pruning_running_versions(self):
         result = self.run_dotup("--force")

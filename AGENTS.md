@@ -27,7 +27,14 @@ This repo root IS the chezmoi source directory. Files use chezmoi naming convent
 | `dot_config/starship.toml` | `~/.config/starship.toml` | Prompt theme |
 | `dot_config/karabiner/` | `~/.config/karabiner/` | Karabiner-Elements keymaps (macOS only) |
 | `.chezmoiscripts/` | (not deployed) | Install scripts run by chezmoi |
-| `docs/` | (not deployed) | Plans, brainstorms, ADRs |
+| `docs/` | (not deployed) | ADRs (authoritative), plus dated plans, brainstorms, audits and research (historical) |
+
+## Which docs to trust
+
+Only `docs/adr/`, `CONTEXT.md` and this file describe the repo as it is. Files
+under `docs/plans/`, `docs/brainstorms/`, `docs/audits/` and `docs/research/`
+are dated records of what was considered at the time: they mention machines,
+tools and designs that no longer exist. Check the code before acting on them.
 
 ## Conventions
 

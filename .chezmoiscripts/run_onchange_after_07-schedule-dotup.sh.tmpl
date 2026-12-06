@@ -8,9 +8,22 @@ set -euo pipefail
 echo "==> Loading dotup LaunchAgent..."
 PLIST="$HOME/Library/LaunchAgents/com.sanjeev.dotup.plist"
 
-launchctl bootout gui/"$(id -u)" "$PLIST" 2>/dev/null || true
-launchctl bootstrap gui/"$(id -u)" "$PLIST"
-echo "    dotup LaunchAgent loaded (hourly)"
+DOMAIN="gui/$(id -u)"
+JOB="$DOMAIN/com.sanjeev.dotup"
+RELOAD="launchctl bootout $DOMAIN '$PLIST' 2>/dev/null; launchctl bootstrap $DOMAIN '$PLIST'"
+
+if launchctl print "$JOB" 2>/dev/null | grep -q 'state = running'; then
+  # dotup itself is applying this change. Booting out its own job would kill
+  # this run before bootstrap, leaving nothing scheduled until next login.
+  # Hand the reload to a separate one-shot job that waits for the run to end.
+  launchctl remove com.sanjeev.dotup-reload 2>/dev/null || true
+  launchctl submit -l com.sanjeev.dotup-reload -- /bin/sh -c \
+    "while launchctl print $JOB 2>/dev/null | grep -q 'state = running'; do sleep 5; done; $RELOAD; launchctl remove com.sanjeev.dotup-reload"
+  echo "    dotup LaunchAgent reload deferred until the current run ends"
+else
+  /bin/sh -c "$RELOAD"
+  echo "    dotup LaunchAgent loaded (hourly)"
+fi
 
 {{ else if or (eq .machine_type "linux-dev") (eq .machine_type "dgx-spark") -}}
 # unit hashes: {{ include "dot_config/systemd/user/dotup.service" | sha256sum }} {{ include "dot_config/systemd/user/dotup.timer" | sha256sum }}

@@ -1,9 +1,11 @@
 [Unit]
-Description=Update dotfiles, Claude Code, Codex CLI, and Matt Pocock skills
+Description=Update dotfiles, runtimes, agent CLIs, and skills
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=oneshot
+# Backstop for dotup's own per-step timeout; a oneshot has none by default.
+TimeoutStartSec=3h
 ExecStart=%h/.local/bin/dotup
 Environment=PATH=%h/.local/share/mise/shims:%h/.local/bin:/usr/local/bin:/usr/bin:/bin

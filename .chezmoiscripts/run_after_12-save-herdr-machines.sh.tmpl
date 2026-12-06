@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+{{ if eq .machine_type "mac-personal" -}}
+# Seed the laptop's machine catalogs with the dev boxes; Herdr owns IDs,
+# enabled state, and later additions. Runs on every apply (not onchange) so a
+# box that was offline is retried, and never fails the apply: this hook also
+# runs unattended from dotup. Once a box is saved the check is local, no SSH.
+# Never approve a remote server replacement from this unattended hook.
+TARGETS="macmini dgx-spark"
+
+reachable() {
+  ssh -o BatchMode=yes -o ConnectTimeout=5 "$1" true </dev/null >/dev/null 2>&1
+}
+
+# Herdr TUI: bare `herdr` connects Local plus every enabled saved machine.
+if command -v herdr >/dev/null && machines="$(herdr machine list --json 2>/dev/null)"; then
+  for target in $TARGETS; do
+    jq -e --arg target "$target" 'any(.target == $target)' \
+      <<< "$machines" >/dev/null && continue
+    if reachable "$target"; then
+      herdr machine add "$target" --label "$target" --remote-session default \
+        </dev/null || echo "    herdr: could not add $target; will retry on the next apply"
+    else
+      echo "    herdr: $target unreachable; will retry on the next apply"
+    fi
+  done
+fi
+
+# Herdr desktop app keeps its own catalog in herdr-core. --install copies hc
+# to a box that lacks it, without prompting.
+if command -v hc >/dev/null && machines="$(hc machine ls --json 2>/dev/null)"; then
+  for target in $TARGETS; do
+    jq -e --arg target "$target" 'any(.machines[]; .target == $target)' \
+      <<< "$machines" >/dev/null && continue
+    if reachable "$target"; then
+      hc machine add "$target" --install \
+        </dev/null || echo "    hc: could not add $target; will retry on the next apply"
+    else
+      echo "    hc: $target unreachable; will retry on the next apply"
+    fi
+  done
+fi
+{{ end -}}
+exit 0
