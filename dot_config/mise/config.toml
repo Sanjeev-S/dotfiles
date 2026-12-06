@@ -1,4 +1,8 @@
 [tools]
+# Codex CLI. A mise tool, not `npm install -g`, so dotup can upgrade it while
+# a Codex app-server is running: the running version keeps its own directory.
+# Listed before node so its `codex` wins over a leftover global npm copy.
+"npm:@openai/codex" = "latest"
 node = "24"
 python = "3.12"
 # Firstmate toolchain. npm: backend tools live outside the Node install tree,
@@ -8,9 +12,6 @@ python = "3.12"
 "npm:quota-axi" = "latest"
 "npm:chrome-devtools-axi" = "latest"
 "npm:lavish-axi" = "latest"
-# Codex CLI. A mise tool, not `npm install -g`, so dotup can upgrade it while
-# a Codex app-server is running: the running version keeps its own directory.
-"npm:@openai/codex" = "latest"
 
 [settings]
 idiomatic_version_file_enable_tools = ["node", "python"]

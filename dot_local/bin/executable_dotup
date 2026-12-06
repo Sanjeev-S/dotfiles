@@ -90,6 +90,38 @@ fi
 # --no-prune leaves the upgraded-from version in place; the scoped prune at
 # the end removes it once no process was started from it (mise checks).
 # Never pass --prune to upgrade: it deletes a version that is still running.
+
+# Codex used to be a global npm package inside the Node install. Remove that
+# copy once nothing runs from it; keep this check, since `npm install -g` by
+# hand brings it back. A busy copy is left for a later run, not failed: the
+# mise tool is listed first in config.toml, so `codex` already resolves to it.
+retire_npm_codex() {
+  local npm_root
+  command -v npm >/dev/null 2>&1 || return 0
+  npm_root=$(npm root -g) || return "$?"
+  [ -d "$npm_root/@openai/codex" ] || return 0
+  pgrep -u "$(id -u)" -f "$npm_root/@openai/codex/" >/dev/null
+  case $? in
+    0) echo "    npm Codex is running; leaving it for a later run" ;;
+    1) npm uninstall -g @openai/codex ;;
+    *)
+      echo "    Cannot check for running Codex processes; leaving npm Codex"
+      return 1
+      ;;
+  esac
+}
+
+# Install before retiring, so a failed install never leaves the box without
+# Codex. Runs before the Node upgrade for the same reason: the npm copy lives
+# in the Node version that upgrade moves away from.
+update_codex() {
+  mise install -y npm:@openai/codex || return "$?"
+  mise upgrade -y --no-prune npm:@openai/codex || return "$?"
+  retire_npm_codex
+}
+
+run_step codex update_codex
+
 run_step node mise upgrade -y --no-prune node
 
 # Firstmate toolchain: the axi packages are mise npm: tools (see
@@ -101,30 +133,6 @@ run_step axi mise upgrade -y \
 run_step treehouse bash -c 'set -o pipefail; curl -fsSL https://kunchenguid.github.io/treehouse/install.sh | sh'
 
 run_step no-mistakes bash -c 'set -o pipefail; curl -fsSL https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/docs/install.sh | sh'
-
-# Codex used to be a global npm package inside the Node install, where its
-# `codex` shadows the mise tool's. Remove that copy once nothing runs from it.
-# A busy one is left for a later run, not failed: the next Node upgrade leaves
-# it behind anyway, and the prune below collects it with its Node version.
-retire_npm_codex() {
-  local npm_root
-  npm_root=$(npm root -g 2>/dev/null) || return 0
-  [ -d "$npm_root/@openai/codex" ] || return 0
-  pgrep -u "$(id -u)" -f "$npm_root/@openai/codex/" >/dev/null
-  case $? in
-    0) echo "    npm Codex is running; leaving it for a later run" ;;
-    1) npm uninstall -g @openai/codex ;;
-    *) echo "    Cannot check for running Codex processes; leaving npm Codex" ;;
-  esac
-}
-
-update_codex() {
-  retire_npm_codex || return "$?"
-  mise install -y npm:@openai/codex || return "$?"
-  mise upgrade -y --no-prune npm:@openai/codex
-}
-
-run_step codex update_codex
 
 # Scoped on purpose: a bare `mise prune` also deletes versions installed only
 # for `mise exec` (the pinned Rust and Go that build Herdr plugins).

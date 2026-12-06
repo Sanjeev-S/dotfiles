@@ -140,12 +140,17 @@ fi
         self.assertIn("upgrade -y --no-prune node", mise)
         self.assertIn("install -y npm:@openai/codex", mise)
         self.assertIn("upgrade -y --no-prune npm:@openai/codex", mise)
-        # `upgrade --prune` and a bare `prune` both delete versions in use
-        # or installed for `mise exec`; only the scoped prune is allowed.
-        self.assertFalse([c for c in mise if c.startswith("upgrade") and "--no-prune" not in c
-                          and ("node" in c.split() or "codex" in c)], mise)
+        # A bare `upgrade`, `upgrade --prune` and a bare `prune` all delete
+        # versions that are in use or installed for `mise exec`.
+        self.assertEqual([c for c in mise if c.startswith("upgrade")], [
+            "upgrade -y --no-prune npm:@openai/codex",
+            "upgrade -y --no-prune node",
+            "upgrade -y npm:gh-axi npm:tasks-axi npm:quota-axi "
+            "npm:chrome-devtools-axi npm:lavish-axi",
+        ])
         self.assertEqual([c for c in mise if c.startswith("prune")],
                          ["prune -y node npm:@openai/codex"])
+        self.assertEqual(mise[-1], "prune -y node npm:@openai/codex")
         self.assertEqual(self.calls("npm"), [])
 
     def test_idle_npm_codex_is_retired(self):
@@ -153,6 +158,18 @@ fi
         result = self.run_dotup("--force")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.calls("npm"), ["uninstall -g @openai/codex"])
+
+    def test_failed_codex_install_keeps_the_npm_copy(self):
+        (self.root / "npm-root/@openai/codex").mkdir(parents=True)
+        self.write_command("mise", '''
+echo "$*" >> "$FIXTURE/mise-calls"
+[ "$1 $3" != "install npm:@openai/codex" ]
+''')
+        result = self.run_dotup("--force")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('"failed":"codex"', (self.state / "last-failure").read_text())
+        self.assertEqual(self.calls("npm"), [])
+        self.assertNotIn("upgrade -y --no-prune npm:@openai/codex", self.calls("mise"))
 
     def test_running_npm_codex_is_left_alone_without_failing(self):
         legacy = self.root / "npm-root/@openai/codex"
