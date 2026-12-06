@@ -1,7 +1,9 @@
 {{- $env := dict -}}
+{{- $live := dict -}}
 {{- $settingsPath := printf "%s/.claude/settings.json" .chezmoi.homeDir -}}
 {{- if stat $settingsPath -}}
-{{- $env = get (include $settingsPath | fromJson) "env" | default dict -}}
+{{- $live = include $settingsPath | fromJson -}}
+{{- $env = get $live "env" | default dict -}}
 {{- end -}}
 {{- $calmPath := printf "%s/.claude/mods/calm" .chezmoi.homeDir -}}
 {{- $pluginDirs := splitList ":" (get $env "CLAUDE_CODE_PLUGIN_DIRS" | default "") -}}
@@ -85,4 +87,8 @@
     "command": "~/.claude/statusline.sh",
     "refreshInterval": 10
   }
+{{- /* Set by the Claude app, not here: keep whatever this machine has. */ -}}
+{{- if hasKey $live "agentPushNotifEnabled" }},
+  "agentPushNotifEnabled": {{ get $live "agentPushNotifEnabled" | toJson }}
+{{- end }}
 }
