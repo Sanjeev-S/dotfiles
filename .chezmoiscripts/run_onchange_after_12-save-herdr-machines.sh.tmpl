@@ -15,6 +15,16 @@ while read -r target session; do
 done <<'MACHINES'
 macmini default
 dgx-spark default
-hetzner-16g main
 MACHINES
+
+# Same dev boxes for the Herdr desktop app, which keeps its own catalog in
+# herdr-core. --install copies hc to a box that lacks it, without prompting.
+if command -v hc >/dev/null; then
+  for target in macmini dgx-spark; do
+    if ! hc machine ls --json | jq -e --arg target "$target" \
+      'any(.machines[]; .target == $target)' >/dev/null; then
+      hc machine add "$target" --install
+    fi
+  done
+fi
 {{ end -}}

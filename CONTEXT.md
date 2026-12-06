@@ -12,7 +12,7 @@ difference.
 _Avoid_: machine profile, role, host type
 
 **Dev box**:
-An always-on machine used for remote interactive work: `linux-dev` (cloud,
-Hetzner) and the owned hardware `mac-dev` (Mac mini) and `dgx-spark`.
+An always-on machine used for remote interactive work: the owned hardware `mac-dev` (Mac mini) and
+`dgx-spark`, or a cloud `linux-dev` box (none currently).
 Everything except the personal laptop.
 _Avoid_: server, remote, agent box
