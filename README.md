@@ -32,7 +32,7 @@ Tailscale interactively through the app or `brew upgrade --cask tailscale-app`.
 
 ### Mac (Ghostty + Herdr)
 
-Open Ghostty and run `herdr`. Local, Mac mini, DGX Spark, and Hetzner appear in
+Open Ghostty and run `herdr`. Local, Mac mini, and DGX Spark appear in
 one sidebar. Additional machines saved with `herdr machine add <ssh-host>` join
 the same interface automatically; no per-host launcher is needed.
 
@@ -51,23 +51,22 @@ The prefix is **Ctrl+A**: Space selects a workspace, T creates a tab, D splits
 vertically, Shift+D splits horizontally, F opens Files, and V toggles reviewr.
 Plugin command tables stay at the end of the shared TOML config.
 
-Hetzner uses the `main` session to preserve the earlier 0.7.3 `default` session
-and its running Claude pane. Updating a binary does not replace a running
-server; stop/restart an older session only when its work can be interrupted.
+Updating a binary does not replace a running server; stop/restart an older
+session only when its work can be interrupted.
 
 ### Mac (iTerm2 native tabs via ET + tmux -CC)
 ```bash
-et root@hetzner-16g -c 'tmux -CC new-session -A -s main'
+et sanjeevsuresh@macmini -c 'tmux -CC new-session -A -s main'
 ```
 
 ### Phone (Blink / mosh)
 ```bash
-mosh root@hetzner-16g -- tmux attach -t main
+mosh sanjeevsuresh@macmini -- tmux attach -t main
 ```
 
 ### Plain SSH
 ```bash
-ssh hetzner-16g -t 'tmux new-session -A -s main'
+ssh macmini -t 'tmux new-session -A -s main'
 ```
 
 ## What's included

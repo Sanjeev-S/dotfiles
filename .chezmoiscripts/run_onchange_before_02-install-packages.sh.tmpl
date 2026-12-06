@@ -22,6 +22,11 @@ brew install tailscale
 # GUI app for the interactive laptop. Upgrading this cask invokes sudo, which
 # fails under launchd. Leave existing installations to interactive app updates.
 [ -d /Applications/Tailscale.app ] || brew install --cask --adopt tailscale-app
+# Herdr desktop app (separate from the `herdr` TUI) plus the herdr-core runtime
+# it needs, so first launch skips the "Install it for me" prompt. The installer
+# verifies checksum and code signature; both self-update afterwards.
+[ -d /Applications/Herdr.app ] || brew install --cask herdr-app
+[ -x "$HOME/.local/bin/herdr-core" ] || curl -fsSL https://releases.herdr.dev/core/install.sh | sh
 {{ end -}}
 
 echo "==> Configuring iTerm2..."
