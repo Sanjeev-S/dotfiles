@@ -84,64 +84,17 @@ else
   run_step mise mise self-update --yes
 fi
 
-# Succeeds when npm's Codex is running. Match by install path: ChatGPT.app
-# runs its own bundled `codex`.
-npm_codex_running() {
-  local npm_root
-  npm_root=$(npm root -g) || return 2
-  pgrep -u "$(id -u)" -f "$npm_root/@openai/codex/" >/dev/null
-}
-
-# Both updates retire the directory a running Codex executes from: npm
-# replaces even an unchanged package, and mise removes the upgraded-from
-# Node version, which holds the global packages.
-ensure_codex_idle() {
-  npm_codex_running
-  case $? in
-    0)
-      echo "    Deferred: stop Codex sessions and the remote connection, then retry dotup --force"
-      return 1
-      ;;
-    1) return 0 ;;
-    *)
-      echo "    Cannot check for running Codex processes; leaving installation intact"
-      return 1
-      ;;
-  esac
-}
-
-upgrade_node() {
-  if [ -z "$(mise outdated node 2>/dev/null)" ]; then
-    echo "    Node $(node -v) is current"
-    return 0
-  fi
-  ensure_codex_idle || return 1
-  mise upgrade node
-}
-
-update_codex() {
-  local npm_root installed_version latest_version
-  npm_root=$(npm root -g) || return "$?"
-  installed_version=$(node -p 'require(process.argv[1]).version' \
-    "$npm_root/@openai/codex/package.json" 2>/dev/null) || installed_version=""
-  latest_version=$(npm view @openai/codex@latest version) || return "$?"
-  if [ -z "$latest_version" ]; then
-    echo "    Could not determine the latest Codex version"
-    return 1
-  fi
-  if [ "$installed_version" = "$latest_version" ]; then
-    echo "    Codex $installed_version is current"
-    return 0
-  fi
-  ensure_codex_idle || return 1
-  npm install -g "@openai/codex@$latest_version"
-}
-
-run_step node upgrade_node
+# Node and Codex are mise tools, so each version lives in its own directory
+# and an upgrade never replaces files a running process executes from: a
+# long-lived Codex app-server keeps its version, new sessions get the new one.
+# --no-prune leaves the upgraded-from version in place; the scoped prune at
+# the end removes it once no process was started from it (mise checks).
+# Never pass --prune to upgrade: it deletes a version that is still running.
+run_step node mise upgrade -y --no-prune node
 
 # Firstmate toolchain: the axi packages are mise npm: tools (see
 # dot_config/mise/config.toml). Name them explicitly; a bare `mise upgrade`
-# would bump Node past the Codex guard above.
+# would also upgrade Node and Codex without --no-prune.
 run_step axi mise upgrade -y \
   npm:gh-axi npm:tasks-axi npm:quota-axi npm:chrome-devtools-axi npm:lavish-axi
 
@@ -149,12 +102,33 @@ run_step treehouse bash -c 'set -o pipefail; curl -fsSL https://kunchenguid.gith
 
 run_step no-mistakes bash -c 'set -o pipefail; curl -fsSL https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/docs/install.sh | sh'
 
-if command -v npm >/dev/null 2>&1; then
-  run_step codex update_codex
-else
-  echo "==> [codex] FAILED (npm not in PATH)"
-  failed+=("codex")
-fi
+# Codex used to be a global npm package inside the Node install, where its
+# `codex` shadows the mise tool's. Remove that copy once nothing runs from it.
+# A busy one is left for a later run, not failed: the next Node upgrade leaves
+# it behind anyway, and the prune below collects it with its Node version.
+retire_npm_codex() {
+  local npm_root
+  npm_root=$(npm root -g 2>/dev/null) || return 0
+  [ -d "$npm_root/@openai/codex" ] || return 0
+  pgrep -u "$(id -u)" -f "$npm_root/@openai/codex/" >/dev/null
+  case $? in
+    0) echo "    npm Codex is running; leaving it for a later run" ;;
+    1) npm uninstall -g @openai/codex ;;
+    *) echo "    Cannot check for running Codex processes; leaving npm Codex" ;;
+  esac
+}
+
+update_codex() {
+  retire_npm_codex || return "$?"
+  mise install -y npm:@openai/codex || return "$?"
+  mise upgrade -y --no-prune npm:@openai/codex
+}
+
+run_step codex update_codex
+
+# Scoped on purpose: a bare `mise prune` also deletes versions installed only
+# for `mise exec` (the pinned Rust and Go that build Herdr plugins).
+run_step prune mise prune -y node npm:@openai/codex
 
 if [ ${#failed[@]} -eq 0 ]; then
   rm -f "$LAST_FAILURE"

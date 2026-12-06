@@ -31,12 +31,13 @@ echo entered >> "$FIXTURE/entries"
 touch "$FIXTURE/entered"
 while [ -e "$FIXTURE/hold" ]; do sleep 0.05; done
 ''')
-        for name in ("secrets-refresh", "sync-skills", "brew", "mise", "node"):
+        for name in ("secrets-refresh", "sync-skills", "brew", "node"):
             self.write_command(name, "exit 0\n")
+        self.write_command("mise", 'echo "$*" >> "$FIXTURE/mise-calls"\n')
         self.write_command("npm", '''
 case "$1" in
   root) echo "$FIXTURE/npm-root" ;;
-  view) echo 1.0.0 ;;
+  *) echo "$*" >> "$FIXTURE/npm-calls" ;;
 esac
 ''')
         self.write_command("curl", '''
@@ -127,6 +128,46 @@ fi
         result = self.run_dotup("--force")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("==> dotup ok", result.stdout)
+
+    def calls(self, name):
+        path = self.root / f"{name}-calls"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def test_node_and_codex_upgrade_without_pruning_running_versions(self):
+        result = self.run_dotup("--force")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        mise = self.calls("mise")
+        self.assertIn("upgrade -y --no-prune node", mise)
+        self.assertIn("install -y npm:@openai/codex", mise)
+        self.assertIn("upgrade -y --no-prune npm:@openai/codex", mise)
+        # `upgrade --prune` and a bare `prune` both delete versions in use
+        # or installed for `mise exec`; only the scoped prune is allowed.
+        self.assertFalse([c for c in mise if c.startswith("upgrade") and "--no-prune" not in c
+                          and ("node" in c.split() or "codex" in c)], mise)
+        self.assertEqual([c for c in mise if c.startswith("prune")],
+                         ["prune -y node npm:@openai/codex"])
+        self.assertEqual(self.calls("npm"), [])
+
+    def test_idle_npm_codex_is_retired(self):
+        (self.root / "npm-root/@openai/codex").mkdir(parents=True)
+        result = self.run_dotup("--force")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.calls("npm"), ["uninstall -g @openai/codex"])
+
+    def test_running_npm_codex_is_left_alone_without_failing(self):
+        legacy = self.root / "npm-root/@openai/codex"
+        legacy.mkdir(parents=True)
+        runner = legacy / "codex"
+        runner.write_text("#!/bin/bash\nsleep 30\n")
+        runner.chmod(0o755)
+        process = subprocess.Popen([str(runner)], start_new_session=True)
+        self.addCleanup(lambda: (os.killpg(process.pid, signal.SIGKILL), process.wait()))
+        result = self.run_dotup("--force")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("leaving it for a later run", result.stdout)
+        self.assertEqual(self.calls("npm"), [])
+        self.assertIn("upgrade -y --no-prune npm:@openai/codex", self.calls("mise"))
+        self.assertTrue((self.state / "last-success").exists())
 
     def test_existing_tailscale_app_does_not_invoke_brew_install(self):
         source = (REPO / ".chezmoiscripts/run_onchange_before_02-install-packages.sh.tmpl").read_text()
