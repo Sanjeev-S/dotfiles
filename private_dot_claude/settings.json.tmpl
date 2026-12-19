@@ -11,7 +11,7 @@
 {
   "env": {{ $env | toJson }},
   "theme": "custom:sanjeev",
-  "model": "claude-fable-5-1",
+  "model": "claude-fable-5-2",
   "permissions": {
 {{- if or (eq .machine_type "linux-dev") (eq .machine_type "mac-dev") (eq .machine_type "dgx-spark") }}
     "defaultMode": "bypassPermissions",
