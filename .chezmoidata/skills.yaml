@@ -1,0 +1,11 @@
+skills:
+  # Managed skills go to all three agents unless listed here by directory name.
+  exclude:
+    claude: []
+    codex: []
+    cursor: []
+  # Install only these skills from Imbad0202/academic-research-skills.
+  academic:
+    - academic-paper
+    - academic-pipeline
+    - deep-research

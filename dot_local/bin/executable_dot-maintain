@@ -1,0 +1,289 @@
+#!/usr/bin/python3 -I
+"""Small, local companion to dotup. No raw logs or shell commands cross hosts."""
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+HOME = Path.home()
+CONFIG = HOME / ".config/dotfiles"
+BIN = HOME / ".local/bin"
+STATE = HOME / ".local/state/dotup"
+VERSIONS = STATE / "versions.json"
+HISTORY = STATE / "history.json"
+RUNTIMES = ("node", "python")
+STEPS = {"baseline", "chezmoi", "secrets", "skills", "claude", "cursor", "mise",
+         "codex", "node", "python", "axi", "treehouse", "no-mistakes", "health"}
+ACTIONS = {"reshim": {"node", "python", "codex", "health"}, "skills": {"skills"}}
+HELPERS = {"dotup", "dot-secrets", "dot-maintain", "secrets-refresh", "dot-triage",
+           "dot-notify", "sync-skills", "dot-supervise", "dot-repair", "dot-incident"}
+
+
+def read(path, default=None):
+    if default is not None and not path.exists():
+        return default
+    return json.loads(path.read_text())
+
+
+def store(path, value):
+    with tempfile.NamedTemporaryFile(dir=STATE, mode="w", delete=False) as out:
+        try:
+            json.dump(value, out, indent=2, sort_keys=True)
+            out.write("\n")
+            out.close()
+            os.replace(out.name, path)
+        finally:
+            Path(out.name).unlink(missing_ok=True)
+
+
+def command(*args, seconds=15, data=""):
+    result = subprocess.run(args, cwd=HOME, text=True, input=data, timeout=seconds,
+                            capture_output=True, check=True)
+    return result.stdout.strip()
+
+
+def pinned(tool, machine):
+    if tool not in RUNTIMES:
+        raise ValueError
+    series = machine["mise_tools"][tool]
+    config = (HOME / ".config/mise/config.toml").read_text()
+    # Compare the exact convention emitted by our template. Never broaden
+    # an upgrade when the repo and deployed config disagree.
+    section = config.partition("[settings]")[0].strip().splitlines()
+    keys = [line for line in section if re.match(rf"""^\s*["']?{tool}["']?\s*=""", line)]
+    if (not re.fullmatch(r"\d+\.\d+", series) or section[:1] != ["[tools]"]
+            or any(line.lstrip().startswith("[") for line in section[1:])
+            or keys != [f'"{tool}" = "{series}"']):
+        raise ValueError
+    return series
+
+
+def version(*args):
+    try:
+        value = command(*args)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    pattern = r"(?<![0-9.])(\d+\.\d+\.\d+)(?![0-9.])"
+    match = re.search(pattern, value)
+    if match and args[0] in RUNTIMES and "\n" in value:
+        native = {"python": "Python ", "node": "v"}[args[0]]
+        lines = value.splitlines()
+        candidates = [m[1] for line in lines
+                      if (m := re.fullmatch(native + pattern, line))]
+        if len(candidates) != 1:
+            return None
+        return candidates[0]
+    return match.group(1) if match else None
+
+
+def snapshot(machine, initial=False):
+    if initial and VERSIONS.exists():
+        return
+    old = read(VERSIONS, {})
+    versions = {name: version(name, "--version") for name in (*RUNTIMES, "codex", "claude")}
+    if not initial:
+        for name, release in versions.items():
+            if not release or (name in RUNTIMES and not release.startswith(pinned(name, machine) + ".")):
+                print(f"dot-maintain: {name} failed its version check", file=sys.stderr)
+                raise ValueError
+    for name, release in versions.items():
+        if release and old.get(name, {}).get("current") != release:
+            old[name] = {"current": release, "previous": old.get(name, {}).get("current")}
+    store(VERSIONS, old)
+
+
+def discover(machine):
+    """Candidates for review only. Never execute, adopt or remove discoveries."""
+    apps = {p.stem for root in (Path("/Applications"), HOME / "Applications")
+            for p in root.glob("*.app")}
+    tools = {p.name for p in BIN.iterdir() if p.is_file() and os.access(p, os.X_OK)}
+    return {"apps": sorted(apps.difference(machine["managed_apps"])),
+            "commands": sorted(tools.difference(machine["managed_commands"], HELPERS))}
+
+
+def notify(title, message):
+    try:
+        command(BIN / "dot-notify", title, message, seconds=30)
+    except (OSError, subprocess.SubprocessError):
+        # Notifications cannot gate local history or block the next recovery.
+        print("dot-maintain: notification unavailable", file=sys.stderr)
+
+
+def monthly(machine, history, month):
+    observed = discover(machine)
+    previous = history.get("observed", {})
+    review = {k: sorted(set(names).intersection(previous.get(k, [])))
+              for k, names in observed.items()}
+    releases = {}
+    for tool in RUNTIMES:
+        latest = version("mise", "latest", tool)
+        series = machine["mise_tools"][tool]
+        if latest and tuple(map(int, latest.split(".")[:2])) > tuple(map(int, series.split("."))):
+            releases[tool] = latest
+    period = history["month"]
+    report = {"period": period, "versions": read(VERSIONS, {}), "unmanaged": observed,
+              "consider_managing": review, "runtime_review": releases, "events": history["events"]}
+    store(STATE / f"report-{period}.json", report)
+    changes = sum(e["kind"] == "updated" for e in history["events"])
+    recovered = sum(e["kind"] == "recovered" for e in history["events"])
+    upgrades = ", ".join(f"{name} {release}" for name, release in releases.items()) or "none"
+    notify("Monthly dotfiles report",
+           f"{machine['machine_type']} {period}: {changes} updates, {recovered} recoveries, "
+           f"{sum(map(len, review.values()))} recurring unmanaged tools. Runtime review: {upgrades}.")
+    history.update(month=month, observed=observed, events=[])
+
+
+def status():
+    """Remote protocol deliberately omits filenames, versions, logs and hostnames."""
+    data = read(HISTORY, {})
+    return {"failed": data.get("failed", []), "attempts": data.get("attempts", 0),
+            "stale": time.time() - data.get("checked", 0) > 48 * 3600}
+
+
+def monitor(policy, history):
+    """The mini may inspect an explicit watch list. Repair always stays local."""
+    previous = history.get("unreachable", [])
+    unreachable = []
+    for host in policy["watch"]:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,62}", host):
+            raise ValueError
+        try:
+            info = json.loads(command(
+                "ssh", "-oBatchMode=yes", "-oConnectTimeout=5", "-oForwardAgent=no",
+                "-oIdentityAgent=none", "-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no",
+                host, "~/.local/bin/dot-maintain", "status", seconds=15))
+            if (info["stale"] is False and type(info["attempts"]) is int
+                    and set(info["failed"]) <= STEPS):
+                continue
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            pass
+        if host not in previous:
+            notify("dotup failed", f"{host}: maintenance stale or unreachable")
+        unreachable.append(host)
+    history["unreachable"] = unreachable
+
+
+def repair(machine, policy, history):
+    """One attempt per outage. The next complete run verifies the outcome."""
+    steps = set(history["failed"])
+    target = machine["machine_type"]
+    if not steps:
+        if history.pop("intervention", None):
+            history["events"].append({"kind": "verified", "time": history["checked"]})
+        return
+    previous = history.get("intervention")
+    if previous:
+        if previous["result"] in ("started", "attempted"):
+            previous["result"] = "unresolved"
+            history["events"].append({"kind": "unresolved", "time": history["checked"]})
+            notify("dotup failed", f"{target}: still failing after repair. Review dotup locally.")
+        return
+    if (history["attempts"] < 2 or policy["agent"] != "codex"
+            or target not in policy.get("repair_on", [])
+            or not steps <= set().union(*ACTIONS.values())):
+        return
+    adapter = policy["adapter"]
+    if not re.fullmatch(r"[a-z][a-z0-9-]*", adapter):
+        raise ValueError
+
+    # Persist the limit before contacting a model or running any repair.
+    attempt = {"time": history["checked"], "action": "review", "result": "started"}
+    history["intervention"] = attempt
+    store(HISTORY, history)
+    incident = ",".join(sorted(steps))
+    try:
+        choice = command(BIN / adapter, seconds=140, data=incident + "\n")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        # Codex may itself be broken. Limit fallback to unambiguous cases.
+        choice = "review"
+        if steps == {"skills"}:
+            choice = "skills"
+        elif steps in ({"health", "codex"}, {"health", "node"}, {"health", "python"}):
+            choice = "reshim"
+
+    # Use exact, predeclared commands only. A model's text is never a command.
+    if choice in ACTIONS and steps <= ACTIONS[choice]:
+        args = {"reshim": ("mise", "reshim"),
+                "skills": (BIN / "sync-skills", "--relink-only")}
+        attempt["action"] = choice
+        try:
+            command(*args[choice], seconds=60)
+            attempt["result"] = "attempted"
+        except (OSError, ValueError, subprocess.SubprocessError):
+            attempt["result"] = "failed"
+    else:
+        attempt["result"] = "review"
+    history["events"].append({"kind": "repair", **attempt})
+    if attempt["result"] != "attempted":
+        notify("dotup failed", f"{target}: review needed for {incident}")
+
+
+def record(machine, policy, outcome, changed=False):
+    now = datetime.now(timezone.utc)
+    month = now.strftime("%Y-%m")
+    history = read(HISTORY, {})
+    if not history:
+        history = {"month": month, "events": [], "observed": discover(machine)}
+    if history["month"] != month:
+        monthly(machine, history, month)
+    failed = [] if outcome == "ok" else sorted(set(outcome.split(",")))
+    if not set(failed) <= STEPS:
+        raise ValueError
+    previous = history.get("failed", [])
+    events = history["events"]
+    if previous != failed:
+        events.append({"date": now.date().isoformat(), "kind": "failed" if failed else "recovered",
+                       "steps": failed or previous})
+    releases = read(VERSIONS, {})
+    current = {k: v["current"] for k, v in releases.items()}
+    for name, release in current.items():
+        old = history.get("versions", {}).get(name, releases[name].get("previous"))
+        if old and old != release:
+            events.append({"date": now.date().isoformat(), "kind": "updated",
+                           "tool": name, "from": old, "to": release})
+    fresh = 0 <= time.time() - history.get("checked", 0) <= 48 * 3600
+    raw = read(STATE / "step-codes.json", {})
+    codes = {name: raw[name] for name in failed if type(raw.get(name)) is int}
+    same = failed == previous and codes == history.get("codes", {})
+    count = history.get("attempts", 0) if fresh and same and not changed and not history.get("changed") else 0
+    history.update(checked=int(time.time()), failed=failed, versions=current, changed=changed, codes=codes,
+                   attempts=count + 1 if failed else 0)
+    repair(machine, policy, history)
+    store(HISTORY, history)
+    if machine["maintenance_host"] and machine["machine_type"] == "mac-dev" and policy["watch"]:
+        monitor(policy, history)
+        store(HISTORY, history)
+
+
+def main(args):
+    os.umask(0o077)
+    if args == ["status"]:
+        print(json.dumps(status()))
+        return
+    if args == ["report"]:
+        reports = sorted(STATE.glob("report-????-??.json"))
+        print(reports[-1].read_text() if reports else "No completed monthly report yet.")
+        return
+    machine = read(CONFIG / "machine.json")
+    policy = read(CONFIG / "maintenance.json")
+    STATE.mkdir(parents=True, exist_ok=True)
+    if args == ["baseline"] or args == ["health"]:
+        snapshot(machine, initial=args == ["baseline"])
+    elif len(args) == 2 and args[0] == "pinned":
+        pinned(args[1], machine)
+    elif args[:1] == ["record"] and len(args) >= 2 and args[2:] in ([], ["changed"]):
+        record(machine, policy, args[1], changed=bool(args[2:]))
+    else:
+        raise SystemExit("usage: dot-maintain status | report | health")
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        sys.exit("dot-maintain: check inventory, maintenance state and tool availability")

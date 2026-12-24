@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
 # Claude Code ntfy notification hook
 
-# Source secrets if NTFY_TOPIC not already in environment
-[ -z "${NTFY_TOPIC:-}" ] && [ -f "$HOME/.config/dotfiles/secrets.sh" ] && source "$HOME/.config/dotfiles/secrets.sh"
-
-# Exit silently if topic unavailable — notifications are best-effort
-[ -z "${NTFY_TOPIC:-}" ] && exit 0
+# Skip the idle checks and 1Password entirely on unprovisioned machines.
+[ -f "$HOME/.config/dotfiles/private/op-token" ] || exit 0
 
 IDLE_THRESHOLD="${NOTIFY_IDLE_THRESHOLD:-300}"
 
@@ -52,24 +49,16 @@ is_user_watching() {
 
 HOST="$(hostname -s)"
 
-read -r input
-tool_name="$(echo "$input" | jq -r '.tool_name // empty')"
+tool_name="$(jq -r '.tool_name // empty')"
 
 case "$tool_name" in
   Stop|AskUserQuestion)
     is_user_watching && exit 0
 
     if [ "$tool_name" = "Stop" ]; then
-      curl -s -d "Claude finished on ${HOST}" \
-        -H "Title: Claude Done" \
-        -H "Tags: white_check_mark" \
-        "https://ntfy.sh/${NTFY_TOPIC}" > /dev/null
+      "$HOME/.local/bin/dot-notify" "Claude Done" "Claude finished on ${HOST}" || true
     else
-      curl -s -d "Claude needs your input on ${HOST}" \
-        -H "Title: Claude Waiting" \
-        -H "Priority: high" \
-        -H "Tags: question" \
-        "https://ntfy.sh/${NTFY_TOPIC}" > /dev/null
+      "$HOME/.local/bin/dot-notify" "Claude Waiting" "Claude needs your input on ${HOST}" || true
     fi
     ;;
 esac

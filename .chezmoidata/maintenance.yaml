@@ -1,0 +1,8 @@
+# Every machine retains its original hourly trigger and local recovery.
+maintenance:
+  repair_on: [mac-personal, mac-dev, dgx-spark]
+  agent: codex
+  adapter: dot-triage
+  shared_repairs: true  # Send failure categories to the mini after local retries.
+  publish: narrow       # Only proven, restricted changes may advance main.
+  watch: []  # Optional, status-only checks from the mini. No remote commands to repair.

@@ -1,0 +1,59 @@
+#!/usr/bin/python3 -I
+"""Scheduled entry point. Run maintenance even when the updater itself fails."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+HOME = Path.home()
+BIN = HOME / ".local/bin"
+CONFIG = HOME / ".config/dotfiles"
+# Never relay a login shell's inherited credentials to maintenance children.
+ENV = {"HOME": str(HOME), "PATH": os.environ["PATH"], "DOTUP_SUPERVISED": "1"}
+for key in ("USER", "LOGNAME", "SHELL", "LANG", "TMPDIR", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"):
+    if key in os.environ:
+        ENV[key] = os.environ[key]
+
+
+def invoke(name, *args, timeout=None):
+    try:
+        return subprocess.run([BIN / name, *args], env=ENV, cwd=HOME, stdin=subprocess.DEVNULL,
+                              timeout=timeout).returncode
+    except (OSError, subprocess.SubprocessError):
+        return 1
+
+
+def main():
+    os.umask(0o077)
+    rc = invoke("dotup")
+    skipped = rc == 75
+    result = 0 if skipped else rc
+    try:
+        machine = json.loads((CONFIG / "machine.json").read_text())
+        policy = json.loads((CONFIG / "maintenance.json").read_text())
+        if (not isinstance(machine, dict) or not isinstance(policy, dict)
+                or type(machine.get("maintenance_host")) is not bool
+                or not isinstance(machine.get("machine_type"), str)):
+            raise ValueError
+        if (policy.get("shared_repairs") is not True or policy["agent"] != "codex"
+                or machine["machine_type"] not in policy["repair_on"]):
+            return result
+    except (OSError, ValueError, KeyError, TypeError):
+        print("dot-supervise: missing or invalid maintenance inventory", file=sys.stderr)
+        return result or 1
+
+    action = ["skipped"] if skipped else ["failed"] if rc else []
+    if invoke("dot-incident", "report", *action, timeout=40):
+        print("dot-supervise: report pending, retry next hour", file=sys.stderr)
+    if machine["machine_type"] == "mac-dev" and machine["maintenance_host"] is True:
+        if "dgx-spark" in policy["repair_on"] and invoke("dot-incident", "poll", timeout=30):
+            print("dot-supervise: Spark report unavailable, retry next hour", file=sys.stderr)
+        if invoke("dot-repair", "tick", timeout=1500):
+            print("dot-supervise: inspect repair status on the mini", file=sys.stderr)
+            return result or 1
+    return result
+
+
+if __name__ == "__main__":
+    sys.exit(main())

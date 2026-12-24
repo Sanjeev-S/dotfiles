@@ -1,0 +1,64 @@
+# Add a tool to the shared list or to just the machine types that need it.
+# casks maps Homebrew names to app names without .app (empty for CLI/fonts).
+packages:
+  common: [mosh, jq, gh, ripgrep, bat, git-delta, fzf, zoxide]
+  darwin:
+    formulae: [starship, terminal-notifier, glow, herdr, fd, tmux, oven-sh/bun/bun, et]
+    casks:
+      iterm2: iTerm
+      ghostty: Ghostty
+      font-jetbrains-mono-nerd-font: ""
+      1password-cli: ""
+      karabiner-elements: Karabiner-Elements
+    commands: [brew, op]
+  linux:
+    apt: [zsh, fd-find, unzip, openssh-server, python3]
+    commands: [batcat, starship, herdr, bun]
+  # Include commands supplied by the other bootstrap hooks and standalone installers.
+  commands: [chezmoi, mise, claude, agy, agent, treehouse, no-mistakes, composio,
+             python3, npm, npx]
+  # By default a formula, apt or mise package supplies a command of the same name.
+  command_names:
+    ripgrep: rg
+    git-delta: delta
+    fd-find: fdfind
+    openssh-server: sshd
+    1password-cli: op
+    build-essential: ""
+  # Major.minor tracks patches. A machine's mise_tools can add or override entries.
+  mise_tools:
+    "npm:@openai/codex": latest
+    node: "24.24"
+    python: "3.12"
+    "npm:gh-axi": latest
+    "npm:tasks-axi": latest
+    "npm:quota-axi": latest
+    "npm:chrome-devtools-axi": latest
+    "npm:lavish-axi": latest
+
+machines:
+  mac-personal:
+    os: darwin
+    maintenance_host: false
+    infinitary: worker
+    casks:
+      tailscale-app: Tailscale
+      herdr-app: Herdr
+    commands: [tailscale, herdr-core]
+  mac-dev:
+    os: darwin
+    maintenance_host: true
+    infinitary: host
+    formulae: [tailscale]  # System daemon, see ADR 0004.
+    commands: [tailscaled]
+  dgx-spark:
+    os: linux
+    maintenance_host: false
+    infinitary: worker
+    tailscale: true
+    commands: [tailscaled]
+  linux-dev:
+    os: linux
+    maintenance_host: false
+    infinitary: none
+    tailscale: false

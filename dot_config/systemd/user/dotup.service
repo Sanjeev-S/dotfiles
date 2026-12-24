@@ -7,5 +7,5 @@ Wants=network-online.target
 Type=oneshot
 # Backstop for dotup's own per-step timeout; a oneshot has none by default.
 TimeoutStartSec=3h
-ExecStart=%h/.local/bin/dotup
+ExecStart=%h/.local/bin/dot-supervise
 Environment=PATH=%h/.local/share/mise/shims:%h/.local/bin:/usr/local/bin:/usr/bin:/bin

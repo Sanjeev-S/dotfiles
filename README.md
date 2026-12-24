@@ -5,12 +5,23 @@ Cross-platform (macOS + Linux) dotfiles managed by [chezmoi](https://www.chezmoi
 ## Bootstrap
 
 ```bash
-# First time (or token rotation): set 1Password service account token
-bash <(curl -fsSL https://raw.githubusercontent.com/Sanjeev-S/dotfiles/main/rotate-op-token.sh)
-
-# Then init chezmoi (prompts for machine type + 1Password token)
+# Choose the machine type. No credential is required for the inventory.
 sh -c "$(curl -fsLS get.chezmoi.io)" -- -b "$HOME/.local/bin" init --apply Sanjeev-S
 ```
+
+## What goes where
+
+| Change | Source |
+| --- | --- |
+| Shared packages, machine-specific apps, runtime versions, Infinitary placement | [machines.yaml](.chezmoidata/machines.yaml) |
+| Shared skills and agent-specific exceptions | [skills.yaml](.chezmoidata/skills.yaml) |
+| Local repair decisions and shared fixes on the mini | [maintenance.yaml](.chezmoidata/maintenance.yaml) |
+| Credentials for selected commands | [1Password migration](docs/adr/0007-scoped-secrets.md) |
+
+Try a new app on any machine. Add it to the inventory only if a rebuild should
+bring it back. Nothing found by discovery gets installed elsewhere or removed.
+Choose each new machine's purpose explicitly. The current machine types are
+described in [ADR 0009](docs/adr/0009-machine-inventory.md).
 
 ## Update
 
@@ -18,10 +29,42 @@ Manual:
 
 ```bash
 chezmoi apply        # apply current source to $HOME
-dotup --force        # update chezmoi + Claude + Codex + axi/treehouse/no-mistakes + Matt Pocock skills now
+dotup --force        # run all update steps now
+dot-maintain status  # last recorded failure categories and freshness
+dot-maintain report  # latest completed monthly report
+dot-repair status    # shared diagnoses and outcomes on the mini
+sync-skills --relink-only  # repair links using existing sources, offline
 ```
 
-Scheduled: `dotup` runs hourly (launchd on macOS, systemd-user on Linux) and no-ops if a successful run happened in the last 24h. On any step failure, a banner appears in new zsh sessions until the next clean run. See `docs/adr/0001-dotup-scheduling-architecture.md`.
+The existing hourly scheduler checks for a successful run within the last
+24 hours. A failure retries on the next hourly opportunity. The updater
+requires a clean main checkout before advancing it and applying. Unfinished
+edits block the source step. New shells show unresolved failures.
+
+Claude Code and the Codex CLI follow new releases. GUI apps keep their own
+updaters. Node and Python accept patches within the configured major.minor.
+The Air, mini and Spark each allow one limited repair after two matching
+failures. They retain their existing schedules. Review larger upgrades in the
+monthly report. See
+[ADR 0010](docs/adr/0010-maintenance.md) for recovery.
+
+The hourly job runs `dot-supervise`, which calls `dotup` and reports persistent
+failures. The mini groups matching reports, diagnoses shared issues and can
+publish one tightly constrained timeout adjustment after tests. Broader edits
+stay private. See [repair rules](docs/adr/0011-shared-repair.md) and
+[first deployment](docs/adr/0012-coordinated-update.md).
+
+### Offline tests
+
+```bash
+python3 -I -B docs/tests/offline.py                  # normal parallel checks
+python3 -I -B docs/tests/offline.py test_incident test_repair
+python3 -I -B docs/tests/offline.py test_proof_integration
+```
+
+The last check repeats the affected suites in disposable homes to exercise
+the mini's validation. Tests require Python 3.9+, local Git and chezmoi.
+They use fake installers, SSH, model responses and publishing.
 
 Overlapping runs skip, including `dotup --force`; the run lock releases automatically
 when the running processes exit. On the personal Mac, existing Tailscale app installs
@@ -112,28 +155,16 @@ On macOS, a LaunchAgent subscribes to the ntfy topic and shows native Notificati
 
 ## Secrets
 
-Secrets are fetched from 1Password via `op read` — nothing is stored in the repo.
+Personal stays separate. Use one read-only Dotfiles service account per
+machine that needs it. The updater, new shells and installers no longer load
+the global cache. On provisioned machines `hf` and `wandb` get their own
+credentials. A trusted project can use `dot-secrets training -- python train.py`.
+No project directory automatically grants access.
 
-1. Run `rotate-op-token.sh` to set your 1Password service account token (updates `.env`, `chezmoi.toml`, and re-caches secrets)
-2. `chezmoi init` also prompts for the token on first run
-3. `chezmoi apply` caches secrets to `~/.config/dotfiles/secrets.sh` on first run
-4. To refresh secrets after a rotation in 1Password: `secrets-refresh`
-5. To rotate the SA token itself: `bash rotate-op-token.sh`
-
-### macOS: why `op` doesn't trigger permission prompts here
-
-`secrets-refresh` exports `OP_BIOMETRIC_UNLOCK_ENABLED=false` and
-`OP_LOAD_DESKTOP_APP_SETTINGS=false` before calling `op`. Without these, every `op`
-invocation reads the 1Password desktop app's settings from its protected group container
-(`~/Library/Group Containers/2BUA8C4S2C.com.1password` — hardcoded in the `op` binary),
-which fires a macOS TCC prompt ("op would like to access data from other apps"). Under
-launchd (`dotup`) that grant can't persist for an unbundled CLI, so it used to re-prompt
-on each of the 10 daily reads. Disabling "Integrate with 1Password CLI" in the app does
-NOT stop the CLI-side probe — only the env vars do. We authenticate exclusively with
-`OP_SERVICE_ACCOUNT_TOKEN`, so the desktop-app integration is unused anyway. No
-per-machine setup needed; the fix travels with this repo.
-
-Machine types (`mac-personal`, `mac-dev`, `linux-dev`, `dgx-spark`) drive per-machine config differences via `{{ .machine_type }}` in templates.
+**Existing machines need a separate migration.** Old local caches and old
+running sessions remain until explicitly retired. Without provisioning,
+notifications and automatic credential delivery are unavailable. See
+[ADR 0007](docs/adr/0007-scoped-secrets.md) before deploying.
 
 ## Tailnet one-time setup (admin console)
 
@@ -184,6 +215,15 @@ Login in System Settings > General > Sharing instead.
 The daemon runs a copy of the binary at `/usr/local/bin/tailscaled`, not the
 brew-prefix one — after `brew upgrade tailscale`, re-run
 `sudo "$(brew --prefix)/bin/tailscaled" install-system-daemon` to refresh it.
+
+### Infinitary
+
+The mini hosts Infinitary at macOS login. Locking the screen leaves it running.
+Logging out stops it. After a reboot it needs a login even when SSH works.
+The MacBook Air and DGX Spark can run projects for the mini. They keep their
+own tools and sign-ins. Select the target under **Runs on**. Pairing is
+bidirectional and separate from package installation. Keep pairing links out
+of source control and logs. For the phone, use **Settings → Devices → + A phone**.
 
 ## DGX Spark
 

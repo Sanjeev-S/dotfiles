@@ -24,6 +24,8 @@ This repo root IS the chezmoi source directory. Files use chezmoi naming convent
 | `dot_gemini/` | `~/.gemini/` | Antigravity CLI (`agy`) instructions |
 | `dot_local/bin/` | `~/.local/bin/` | User scripts (`secrets-refresh`, `dotup`, `sync-skills`) |
 | `dot_config/mise/` | `~/.config/mise/` | mise tool versions (Node, Python, Codex, axi tools) |
+| `.chezmoidata/` | (template data) | Package, machine, skills and maintenance inventories |
+| `dot_config/dotfiles/` | `~/.config/dotfiles/` | Rendered non-secret inventories |
 | `dot_config/starship.toml` | `~/.config/starship.toml` | Prompt theme |
 | `dot_config/karabiner/` | `~/.config/karabiner/` | Karabiner-Elements keymaps (macOS only) |
 | `.chezmoiscripts/` | (not deployed) | Install scripts run by chezmoi |
@@ -43,13 +45,13 @@ tools and designs that no longer exist. Check the code before acting on them.
 - **One directory per agent.** Each AI agent gets its own `dot_` directory.
 - **Scripts in .chezmoiscripts/.** Package installs, tool setup, and post-apply actions.
 - **Idempotent.** Scripts use `run_once_` or `run_onchange_` prefixes. Guard checks (`command -v`, `[ -d ... ]`).
-- **1Password for secrets.** No encrypted files in repo. Secrets fetched at apply time.
+- **1Password for secrets.** Keep Personal outside automation. No tokens in Git, templates or shell startup. See ADR 0007 for on-demand scopes.
 
 ## Adding a New Tool
 
-1. Add config file with chezmoi naming (e.g., `dot_config/toolname/config.toml`)
-2. Add install commands to `.chezmoiscripts/run_onchange_before_02-install-packages.sh.tmpl`
-3. Run `chezmoi apply` to test
+1. Leave trials unmanaged. For a lasting tool choose shared, OS or machine type in `.chezmoidata/machines.yaml`.
+2. Add chezmoi config when needed. Keep special installer logic in `.chezmoiscripts/`.
+3. Test in a disposable home. A live apply runs installers and can change services.
 
 ## Adding a New Agent
 
@@ -67,5 +69,11 @@ sh -c "$(curl -fsLS get.chezmoi.io)" -- -b "$HOME/.local/bin" init --apply Sanje
 ## Update
 
 ```bash
-chezmoi apply
+dotup --force
 ```
+
+See ADRs 0007 through 0012 for migration, skills, inventories, recovery and rollout.
+The scheduled updater follows main. Keep unfinished work in a separate checkout.
+Run `python3 -I -B docs/tests/offline.py` for parallel offline checks. Pass a
+suite name for a focused check. Run `test_proof_integration` separately when
+editing timeouts, the proof or the repair policy. A live update is a deployment.

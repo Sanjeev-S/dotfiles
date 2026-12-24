@@ -1,10 +1,20 @@
 #!/usr/bin/env bash
-# Update dotfiles, mise, Node, Claude Code, Codex CLI, Cursor agent CLI, the Firstmate
+# Update dotfiles, mise, runtimes, Claude Code, Codex CLI, Cursor agent CLI, the Firstmate
 # toolchain (axi packages, treehouse, no-mistakes), and external skills.
 # Runs hourly via launchd/systemd-user; no-ops if successful run < 24h ago.
 # Failure surfaces as a banner in zsh sessions; see ADR 0001.
 
 set -uo pipefail
+umask 077
+
+# Also protect the first run started by a shell from before the migration.
+unset OP_SERVICE_ACCOUNT_TOKEN NTFY_TOPIC OPENROUTER_API_KEY HF_TOKEN COMPOSIO_MCP_KEY \
+  RUNPOD_API_KEY RUNPOD_S3_ACCESS_KEY RUNPOD_S3_SECRET_KEY THUNDERCOMPUTE_TOKEN \
+  WANDB_API_KEY PANGRAM_API_KEY
+cd "$HOME" || exit 1  # Never pick up the caller's project-local mise config.
+# Keep the verifier and updater on the same user configuration.
+unset MISE_GLOBAL_CONFIG_FILE MISE_CONFIG_FILE MISE_NODE_VERSION MISE_PYTHON_VERSION
+export XDG_CONFIG_HOME="$HOME/.config"
 
 STATE_DIR="$HOME/.local/state/dotup"
 LAST_SUCCESS="$STATE_DIR/last-success"
@@ -25,6 +35,7 @@ fi
 lock_status=$?
 if [ "$lock_status" -eq 75 ]; then
   echo "dotup: skipped (another run is active)"
+  [ "${DOTUP_SUPERVISED:-}" = 1 ] && exit 75
   exit 0
 elif [ "$lock_status" -ne 0 ]; then
   echo "dotup: unable to acquire run lock (exit $lock_status)" >&2
@@ -36,10 +47,11 @@ if [ "${1:-}" = "--force" ]; then
   force=1
 fi
 
-if [ "$force" -eq 0 ] && [ -f "$LAST_SUCCESS" ]; then
+if [ "$force" -eq 0 ] && [ -f "$LAST_SUCCESS" ] && [ ! -f "$LAST_FAILURE" ]; then
   age=$(( $(date +%s) - $(stat -c %Y "$LAST_SUCCESS" 2>/dev/null || stat -f %m "$LAST_SUCCESS") ))
   if [ "$age" -lt 86400 ]; then
     [ -t 1 ] && echo "dotup: skipped (last success ${age}s ago, <24h); run 'dotup --force' to override"
+    [ "${DOTUP_SUPERVISED:-}" = 1 ] && exit 75
     exit 0
   fi
 fi
@@ -50,19 +62,27 @@ fi
 exec > >(exec 9>&-; exec tee "$RUN_LOG") 2>&1
 
 export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"
-[ -f "$HOME/.config/dotfiles/.env" ] && . "$HOME/.config/dotfiles/.env"
+MAINTAIN="$HOME/.local/bin/dot-maintain"
 
 # Unattended runs kill a step that outlives this, so one stalled download
 # cannot block every later run. Runs from a terminal are left to Ctrl-C:
 # a backgrounded step could not prompt there.
-STEP_TIMEOUT="${DOTUP_STEP_TIMEOUT:-1200}"
+# Per-installer defaults only affect their own step. An explicit override wins.
 
 echo "==> dotup starting at $(date -u +%Y-%m-%dT%H:%M:%SZ) on $(hostname)"
 
 failed=()
+codes=()
 
 run_step() {
-  local name="$1" rc pid watchdog; shift
+  local name="$1" rc pid watchdog timed_out limit=1200; shift
+  if [[ "$1" = --timeout=* ]]; then
+    limit="${1#--timeout=}"
+    shift
+  fi
+  limit="${DOTUP_STEP_TIMEOUT:-$limit}"
+  timed_out="$STATE_DIR/watchdog-$$-$name"
+  [ ! -f "$timed_out" ] || rm -f "$timed_out"
   echo "==> [$name] $*"
   # Close the lock for the step: daemons it spawns (op daemon) outlive dotup
   # and would otherwise hold the lock, skipping every later run.
@@ -76,8 +96,9 @@ run_step() {
     "$@" 9>&- </dev/null &
     pid=$!
     (
-      sleep "$STEP_TIMEOUT"
-      echo "==> [$name] timed out after ${STEP_TIMEOUT}s"
+      sleep "$limit" || exit 1
+      echo "==> [$name] timed out after ${limit}s"
+      : > "$timed_out"
       kill -TERM -- "-$pid" 2>/dev/null
       sleep 5
       kill -KILL -- "-$pid" 2>/dev/null
@@ -89,24 +110,61 @@ run_step() {
     kill -TERM -- "-$watchdog" 2>/dev/null
     wait "$watchdog" 2>/dev/null
   fi
+  if [ -f "$timed_out" ]; then
+    rm -f "$timed_out"
+    rc=124
+  elif [ "$rc" -eq 124 ]; then
+    # Reserve 124 for our watchdog, even if a vendor returns the same code.
+    rc=1
+  fi
   if [ "$rc" -eq 0 ]; then
     echo "==> [$name] ok"
   else
     echo "==> [$name] FAILED (exit $rc)"
     failed+=("$name")
+    codes+=("\"$name\":$rc")
     return "$rc"
   fi
 }
 
-run_step chezmoi chezmoi update --force
+# Keep a failed or unfinished edit out of an unattended apply. Local research
+# notes are excluded by chezmoi too. Git must be able to fast-forward cleanly.
+clean_main() {
+  local repo="$1" changes
+  [ "$(git -C "$repo" symbolic-ref -q --short HEAD)" = main ] || return 1
+  changes=$(git -C "$repo" status --porcelain --untracked-files=all -- . ':(exclude)docs/research/**') || return 1
+  if [ -n "$changes" ]; then
+    echo "    local dotfiles edits pending; skipping pull and apply"
+    return 1
+  fi
+}
+
+update_source() {
+  local repo="$HOME/dotfiles" head fetched
+  clean_main "$repo" || return 1
+  GIT_TERMINAL_PROMPT=0 git -C "$repo" fetch origin main || return 1
+  fetched=$(git -C "$repo" rev-parse FETCH_HEAD) || return 1
+  clean_main "$repo" || return 1
+  git -C "$repo" merge --ff-only "$fetched" || return 1
+  head=$(git -C "$repo" rev-parse HEAD) || return 1
+  [ "$head" = "$fetched" ] && clean_main "$repo" || return 1
+  chezmoi --source "$repo" --no-tty apply
+}
+
+# First capture working releases before installers replace the defaults.
+# If this process updates its own file, report installer failures only once
+# the next run actually uses the new logic. Do not restart during an apply.
+running_updater=$(cksum < "$0") || exit 1
+run_step baseline "$MAINTAIN" baseline
+run_step chezmoi update_source
 
 run_step secrets "$HOME/.local/bin/secrets-refresh"
 
 run_step skills "$HOME/.local/bin/sync-skills"
 
-run_step claude bash -c 'set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash'
+run_step claude --timeout=1200 bash -c 'set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash'
 
-run_step cursor bash -c 'set -o pipefail; curl -fsSL https://cursor.com/install | bash'
+run_step cursor --timeout=1200 bash -c 'set -o pipefail; curl -fsSL https://cursor.com/install | bash'
 
 if [ "$(uname -s)" = "Darwin" ]; then
   run_step mise brew upgrade mise
@@ -117,56 +175,48 @@ fi
 # Node and Codex are mise tools, so each version lives in its own directory
 # and an upgrade never replaces files a running process executes from: a
 # long-lived Codex app-server keeps its version, new sessions get the new one.
-# --no-prune leaves the upgraded-from version in place; the scoped prune at
-# the end removes it once no process was started from it (mise checks).
-# Never pass --prune to upgrade: it deletes a version that is still running.
-
-# Codex used to be a global npm package inside the Node install. Remove that
-# copy once nothing runs from it; keep this check, since `npm install -g` by
-# hand brings it back. A busy copy is left for a later run, not failed: the
-# mise tool is listed first in config.toml, so `codex` already resolves to it.
-retire_npm_codex() {
-  local npm_root
-  command -v npm >/dev/null 2>&1 || return 0
-  npm_root=$(npm root -g) || return "$?"
-  [ -d "$npm_root/@openai/codex" ] || return 0
-  pgrep -u "$(id -u)" -f "$npm_root/@openai/codex/" >/dev/null
-  case $? in
-    0) echo "    npm Codex is running; leaving it for a later run" ;;
-    1) npm uninstall -g @openai/codex ;;
-    *)
-      echo "    Cannot check for running Codex processes; leaving npm Codex"
-      return 1
-      ;;
-  esac
-}
-
-# Install before retiring, so a failed install never leaves the box without
-# Codex. Runs before the Node upgrade for the same reason: the npm copy lives
-# in the Node version that upgrade moves away from.
+# Keep rollback versions and leave independently installed copies alone.
 update_codex() {
   mise install -y npm:@openai/codex || return "$?"
-  mise upgrade -y --no-prune npm:@openai/codex || return "$?"
-  retire_npm_codex
+  mise upgrade --global -y --no-prune npm:@openai/codex
 }
 
-run_step codex update_codex
+run_step codex --timeout=1200 update_codex
 
-run_step node mise upgrade -y --no-prune node
+# Refuse broad selectors such as "24" or "latest" even after a partial apply.
+upgrade_runtime() {
+  "$MAINTAIN" pinned "$1" || return 1
+  mise upgrade --global -y --no-prune "$1"
+}
+run_step node --timeout=1200 upgrade_runtime node
+run_step python --timeout=1200 upgrade_runtime python
 
 # Firstmate toolchain: the axi packages are mise npm: tools (see
 # dot_config/mise/config.toml). Name them explicitly; a bare `mise upgrade`
 # would also upgrade Node and Codex without --no-prune.
-run_step axi mise upgrade -y \
+run_step axi --timeout=1200 mise upgrade --global -y --no-prune \
   npm:gh-axi npm:tasks-axi npm:quota-axi npm:chrome-devtools-axi npm:lavish-axi
 
-run_step treehouse bash -c 'set -o pipefail; curl -fsSL https://kunchenguid.github.io/treehouse/install.sh | sh'
+run_step treehouse --timeout=1200 bash -c 'set -o pipefail; curl -fsSL https://kunchenguid.github.io/treehouse/install.sh | sh'
 
-run_step no-mistakes bash -c 'set -o pipefail; curl -fsSL https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/docs/install.sh | sh'
+run_step no-mistakes --timeout=1200 bash -c 'set -o pipefail; curl -fsSL https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/docs/install.sh | sh'
 
-# Scoped on purpose: a bare `mise prune` also deletes versions installed only
-# for `mise exec` (the pinned Rust and Go that build Herdr plugins).
-run_step prune mise prune -y node npm:@openai/codex
+run_step health "$MAINTAIN" health
+outcome=ok
+details=""
+if [ ${#failed[@]} -gt 0 ]; then
+  outcome=$(IFS=,; echo "${failed[*]}")
+  details=$(IFS=,; echo "${codes[*]}")
+fi
+printf '{%s}\n' "$details" > "$STATE_DIR/step-codes.json.tmp" &&
+  mv -f "$STATE_DIR/step-codes.json.tmp" "$STATE_DIR/step-codes.json"
+if [ "$running_updater" != "$(cksum < "$0")" ] && [ "$outcome" != ok ]; then
+  # A new revision needs two fresh observations. Do not attribute the old
+  # updater's failure to the replacement on disk.
+  run_step maintenance "$MAINTAIN" record "$outcome" changed
+else
+  run_step maintenance "$MAINTAIN" record "$outcome"
+fi
 
 if [ ${#failed[@]} -eq 0 ]; then
   rm -f "$LAST_FAILURE"
@@ -188,12 +238,7 @@ echo "==> dotup failed: $failed_csv"
 # The zsh banner stays the durable signal (ADR 0001), but nobody opens a shell
 # on a headless box. Push once per new failure, not on every hourly retry.
 if [ "$failed_csv" != "$previous_failed" ]; then
-  (
-    [ -f "$HOME/.config/dotfiles/secrets.sh" ] && . "$HOME/.config/dotfiles/secrets.sh"
-    [ -n "${NTFY_TOPIC:-}" ] || exit 0
-    curl -fsS --max-time 10 -d "dotup failed on $(hostname -s): $failed_csv" \
-      -H "Title: dotup failed" -H "Priority: high" -H "Tags: warning" \
-      "https://ntfy.sh/${NTFY_TOPIC}" >/dev/null
-  ) 9>&- || echo "==> ntfy push failed"
+  "$HOME/.local/bin/dot-notify" "dotup failed" \
+    "dotup failed on $(hostname -s): $failed_csv" 9>&- || echo "==> ntfy push failed"
 fi
 exit 1

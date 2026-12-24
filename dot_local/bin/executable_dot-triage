@@ -1,0 +1,34 @@
+#!/usr/bin/python3 -I
+"""Optional local adapter. Only failure categories enter the prompt."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+# The caller validates both input and output. No access to update logs is needed.
+CATEGORIES = {"health", "node", "python", "codex", "skills"}
+steps = set(sys.stdin.readline(128).strip().split(","))
+if not steps or not steps <= CATEGORIES:
+    sys.exit(1)
+prompt = (
+    "An update failed repeatedly. Do not use tools or read files. "
+    "Respond with just one word: reshim for missing mise commands, "
+    "skills for skill link failures, or review for human intervention. "
+    "Failed steps: " + ", ".join(sorted(steps))
+)
+with tempfile.TemporaryDirectory(prefix="dot-triage-") as work:
+    answer = Path(work) / "action"
+    result = subprocess.run(
+        ["codex", "exec", "--ephemeral", "--ignore-user-config", "--disable", "shell_tool",
+         "-c", 'web_search="disabled"',
+         "--sandbox", "read-only", "--skip-git-repo-check", "-o", str(answer), prompt],
+        env={"PATH": os.environ["PATH"], "HOME": str(Path.home())},
+        cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL, timeout=120)
+    if result.returncode or not answer.is_file() or answer.stat().st_size > 32:
+        sys.exit(1)
+    choice = answer.read_text().strip()
+    if choice not in {"reshim", "skills", "review"}:
+        sys.exit(1)
+    print(choice)

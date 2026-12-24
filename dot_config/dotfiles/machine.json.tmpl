@@ -1,0 +1,47 @@
+{{- $machine := index .machines .machine_type -}}
+{{- if or (not $machine) (ne $machine.os .chezmoi.os) -}}
+{{ fail "Unknown machine type or wrong OS for machine type" }}
+{{- end -}}
+{{- $tools := merge (dict) (get $machine "mise_tools" | default dict) .packages.mise_tools -}}
+{{- $formulae := list -}}
+{{- $casks := dict -}}
+{{- $apps := list -}}
+{{- $apt := list -}}
+{{- if eq .chezmoi.os "darwin" -}}
+{{-   $formulae = concat .packages.common .packages.darwin.formulae (get $machine "formulae" | default list) (list "mise") -}}
+{{-   $casks = merge (dict) (get $machine "casks" | default dict) .packages.darwin.casks -}}
+{{-   $apps = compact (values $casks) -}}
+{{-   if ne $machine.infinitary "none" -}}
+{{-     $apps = append $apps "Infinitary" -}}
+{{-   end -}}
+{{- else -}}
+{{-   $apt = concat .packages.common .packages.linux.apt (get $machine "apt" | default list) (list "glow" "et" "1password-cli") -}}
+{{-   if eq .chezmoi.arch "arm64" -}}
+{{-     $apt = append $apt "build-essential" -}}
+{{-   end -}}
+{{-   if $machine.tailscale -}}
+{{-     $apt = append $apt "tailscale" -}}
+{{-   end -}}
+{{-   if ne $machine.infinitary "none" -}}
+{{-     $apt = append $apt "infinitary" -}}
+{{-   end -}}
+{{- end -}}
+{{- $commands := concat .packages.commands (index .packages .chezmoi.os).commands (get $machine "commands" | default list) -}}
+{{- range $name := concat $formulae $apt (keys $tools) -}}
+{{-   $command := last (splitList "/" (trimPrefix "npm:" $name)) -}}
+{{-   if hasKey $.packages.command_names $name -}}
+{{-     $command = get $.packages.command_names $name -}}
+{{-   end -}}
+{{-   $commands = append $commands $command -}}
+{{- end -}}
+{
+  "machine_type": {{ .machine_type | toJson }},
+  "maintenance_host": {{ $machine.maintenance_host | toJson }},
+  "infinitary": {{ $machine.infinitary | toJson }},
+  "managed_apps": {{ $apps | sortAlpha | toJson }},
+  "managed_commands": {{ $commands | compact | uniq | sortAlpha | toJson }},
+  "managed_formulae": {{ $formulae | sortAlpha | toJson }},
+  "managed_casks": {{ keys $casks | sortAlpha | toJson }},
+  "managed_apt": {{ $apt | sortAlpha | toJson }},
+  "mise_tools": {{ $tools | toJson }}
+}

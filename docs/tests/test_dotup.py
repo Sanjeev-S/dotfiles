@@ -21,12 +21,29 @@ class DotupTests(unittest.TestCase):
         self.state.mkdir(parents=True)
         self.bin = self.root / ".local/bin"
         self.bin.mkdir(parents=True)
-        # Redirect path references in the fixture, without changing HOME or
-        # allowing any real updater or credential helper to execute.
+        # Every external updater and credential helper is a local fake.
         source = (REPO / "dot_local/bin/executable_dotup").read_text()
         self.script = self.root / "dotup"
-        self.script.write_text(source.replace("$HOME", str(self.root)))
+        self.script.write_text(source)
+        self.write_command("git", '''
+case "$3" in
+  symbolic-ref) echo main ;;
+  status) if [ -e "$FIXTURE/dirty" ]; then echo " M local"; fi ;;
+  fetch)
+    echo fetch >> "$FIXTURE/git-calls"
+    if [ -e "$FIXTURE/race" ]; then touch "$FIXTURE/dirty"; fi ;;
+  merge) echo merge >> "$FIXTURE/git-calls" ;;
+  rev-parse) echo same ;;
+  *) exit 1 ;;
+esac
+''')
+        self.write_command("dot-maintain", '''
+echo "$*" >> "$FIXTURE/maintenance-calls"
+if [ "$1 $2" = "pinned node" ] && [ -e "$FIXTURE/broad" ]; then exit 1; fi
+''')
+        self.write_command("dot-notify", 'echo "$*" >> "$FIXTURE/ntfy-calls"\n')
         self.write_command("chezmoi", '''
+[ -z "$OP_SERVICE_ACCOUNT_TOKEN$HF_TOKEN$NTFY_TOPIC" ] || exit 21
 echo entered >> "$FIXTURE/entries"
 touch "$FIXTURE/entered"
 while [ -e "$FIXTURE/hold" ]; do sleep 0.05; done
@@ -34,17 +51,8 @@ while [ -e "$FIXTURE/hold" ]; do sleep 0.05; done
         for name in ("secrets-refresh", "sync-skills", "brew", "node"):
             self.write_command(name, "exit 0\n")
         self.write_command("mise", 'echo "$*" >> "$FIXTURE/mise-calls"\n')
-        self.write_command("npm", '''
-case "$1" in
-  root) echo "$FIXTURE/npm-root" ;;
-  *) echo "$*" >> "$FIXTURE/npm-calls" ;;
-esac
-''')
+        self.write_command("npm", 'echo called >> "$FIXTURE/npm-calls"; exit 1\n')
         self.write_command("curl", '''
-if [[ "$*" == *ntfy.sh* ]]; then
-  echo "$*" >> "$FIXTURE/ntfy-calls"
-  exit 0
-fi
 if [ -e "$FIXTURE/fail" ] && [[ "$*" == *claude.ai* ]]; then
   echo 'exit 9'
 else
@@ -53,14 +61,13 @@ fi
 ''')
         secrets = self.root / ".config/dotfiles/secrets.sh"
         secrets.parent.mkdir(parents=True)
-        secrets.write_text("export NTFY_TOPIC=test-topic\n")
+        for path in [secrets, secrets.with_name(".env")]:
+            path.write_text('touch "$FIXTURE/sourced"\n')
         # Short, so a watchdog orphaned by a killed run does not linger.
-        self.env = dict(os.environ, FIXTURE=str(self.root), DOTUP_STEP_TIMEOUT="20",
-                        SHELL="/bin/zsh", ZSH_CUSTOM=str(self.root / ".oh-my-zsh/custom"),
-                        COMPOSIO_INSTALL_DIR=str(self.root / ".composio"),
+        self.env = dict(HOME=str(self.root), FIXTURE=str(self.root), DOTUP_STEP_TIMEOUT="20",
+                        OP_SERVICE_ACCOUNT_TOKEN="fixture", HF_TOKEN="fixture", NTFY_TOPIC="fixture",
+                        SHELL="/bin/zsh",
                         PATH=f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin")
-        for plugin in ("zsh-autosuggestions", "zsh-syntax-highlighting"):
-            (self.root / ".oh-my-zsh/custom/plugins" / plugin).mkdir(parents=True)
 
     def write_command(self, name, body):
         path = self.bin / name
@@ -122,6 +129,7 @@ fi
         result = self.run_dotup("--force")
         self.assertEqual(result.returncode, 1)
         self.assertIn('"failed":"claude"', (self.state / "last-failure").read_text())
+        self.assertEqual((self.state / "step-codes.json").read_text().strip(), '{"claude":9}')
         self.assertFalse((self.state / "last-success").exists())
         (self.root / "fail").unlink()
         self.assertEqual(self.run_dotup("--force").returncode, 0)
@@ -165,45 +173,71 @@ exit 0
         result = self.run_dotup("--force")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("[secrets] timed out after 1s", result.stdout)
+        self.assertEqual((self.state / "step-codes.json").read_text().strip(), '{"secrets":124}')
+        self.assertFalse(list(self.state.glob("watchdog-*")))
         self.assertIn('"failed":"secrets"', (self.state / "last-failure").read_text())
         # Later steps still ran.
-        self.assertIn("prune -y node npm:@openai/codex", self.calls("mise"))
+        self.assertIn("upgrade --global -y --no-prune python", self.calls("mise"))
+
+    def test_vendor_exit_does_not_claim_a_watchdog_timeout(self):
+        self.write_command("sync-skills", "exit 124\n")
+        self.assertEqual(self.run_dotup("--force").returncode, 1)
+        self.assertEqual((self.state / "step-codes.json").read_text().strip(), '{"skills":1}')
 
     def test_new_failure_pushes_once(self):
         (self.root / "fail").touch()
         self.assertEqual(self.run_dotup("--force").returncode, 1)
         self.assertEqual(len(self.calls("ntfy")), 1)
         self.assertIn("dotup failed on", self.calls("ntfy")[0])
-        self.assertIn("ntfy.sh/test-topic", self.calls("ntfy")[0])
+        self.assertNotIn("fixture", self.calls("ntfy")[0])
         # The hourly retry of the same failure stays quiet.
         self.assertEqual(self.run_dotup("--force").returncode, 1)
         self.assertEqual(len(self.calls("ntfy")), 1)
 
-    def test_node_and_codex_upgrade_without_pruning_running_versions(self):
+    def test_pinned_upgrades_keep_versions_and_unmanaged_installs(self):
         result = self.run_dotup("--force")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         mise = self.calls("mise")
-        self.assertIn("upgrade -y --no-prune node", mise)
         self.assertIn("install -y npm:@openai/codex", mise)
-        self.assertIn("upgrade -y --no-prune npm:@openai/codex", mise)
-        # A bare `upgrade`, `upgrade --prune` and a bare `prune` all delete
-        # versions that are in use or installed for `mise exec`.
-        self.assertEqual([c for c in mise if c.startswith("upgrade")], [
-            "upgrade -y --no-prune npm:@openai/codex",
-            "upgrade -y --no-prune node",
-            "upgrade -y npm:gh-axi npm:tasks-axi npm:quota-axi "
-            "npm:chrome-devtools-axi npm:lavish-axi",
-        ])
-        self.assertEqual([c for c in mise if c.startswith("prune")],
-                         ["prune -y node npm:@openai/codex"])
-        self.assertEqual(mise[-1], "prune -y node npm:@openai/codex")
+        upgrades = [line for line in mise if line.startswith("upgrade")]
+        self.assertEqual(upgrades, ["upgrade --global -y --no-prune " + tools for tools in [
+            "npm:@openai/codex", "node", "python",
+            "npm:gh-axi npm:tasks-axi npm:quota-axi npm:chrome-devtools-axi npm:lavish-axi",
+        ]])
+        self.assertFalse(any(line.startswith("prune") for line in mise))
         self.assertEqual(self.calls("npm"), [])
+        self.assertFalse((self.root / "sourced").exists())
+        self.assertEqual(self.calls("maintenance"),
+                         ["baseline", "pinned node", "pinned python", "health", "record ok"])
 
-    def test_idle_npm_codex_is_retired(self):
-        (self.root / "npm-root/@openai/codex").mkdir(parents=True)
-        result = self.run_dotup("--force")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.calls("npm"), ["uninstall -g @openai/codex"])
+    def test_uncertain_pin_blocks_only_that_runtime(self):
+        (self.root / "broad").touch()
+        self.assertEqual(self.run_dotup("--force").returncode, 1)
+        self.assertNotIn("upgrade --global -y --no-prune node", self.calls("mise"))
+        self.assertIn("upgrade --global -y --no-prune python", self.calls("mise"))
+        self.assertIn("record node", self.calls("maintenance"))
+
+    def test_local_changes_stop_source_apply(self):
+        (self.root / "dirty").touch()
+        self.assertEqual(self.run_dotup("--force").returncode, 1)
+        self.assertFalse((self.root / "entered").exists())
+        self.assertEqual(self.calls("git"), [])
+        self.assertIn("record chezmoi", self.calls("maintenance"))
+
+    def test_edit_during_fetch_stops_merge_and_apply(self):
+        (self.root / "race").touch()
+        self.assertEqual(self.run_dotup("--force").returncode, 1)
+        self.assertFalse((self.root / "entered").exists())
+        self.assertEqual(self.calls("git"), ["fetch"])
+
+    def test_failed_forced_update_retries_even_with_recent_success(self):
+        self.assertEqual(self.run_dotup().returncode, 0)
+        (self.root / "fail").touch()
+        self.assertEqual(self.run_dotup("--force").returncode, 1)
+        (self.root / "fail").unlink()
+        self.assertEqual(self.run_dotup().returncode, 0)
+        self.assertFalse((self.state / "last-failure").exists())
+        self.assertEqual(self.calls("git"), ["fetch", "merge"] * 3)
 
     def test_failed_codex_install_keeps_the_npm_copy(self):
         (self.root / "npm-root/@openai/codex").mkdir(parents=True)
@@ -215,50 +249,29 @@ echo "$*" >> "$FIXTURE/mise-calls"
         self.assertEqual(result.returncode, 1)
         self.assertIn('"failed":"codex"', (self.state / "last-failure").read_text())
         self.assertEqual(self.calls("npm"), [])
-        self.assertNotIn("upgrade -y --no-prune npm:@openai/codex", self.calls("mise"))
-
-    def test_running_npm_codex_is_left_alone_without_failing(self):
-        legacy = self.root / "npm-root/@openai/codex"
-        legacy.mkdir(parents=True)
-        runner = legacy / "codex"
-        runner.write_text("#!/bin/bash\nsleep 30\n")
-        runner.chmod(0o755)
-        process = subprocess.Popen([str(runner)], start_new_session=True)
-        self.addCleanup(lambda: (os.killpg(process.pid, signal.SIGKILL), process.wait()))
-        result = self.run_dotup("--force")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("leaving it for a later run", result.stdout)
-        self.assertEqual(self.calls("npm"), [])
-        self.assertIn("upgrade -y --no-prune npm:@openai/codex", self.calls("mise"))
-        self.assertTrue((self.state / "last-success").exists())
+        self.assertNotIn("upgrade --global -y --no-prune npm:@openai/codex", self.calls("mise"))
 
     def test_existing_tailscale_app_does_not_invoke_brew_install(self):
+        from test_machine_inventory import render
         source = (REPO / ".chezmoiscripts/run_onchange_before_02-install-packages.sh.tmpl").read_text()
-        # Exercise the laptop branch on either test host, with no config secrets.
-        rendered = subprocess.run(
-            ["chezmoi", "execute-template", "--override-data",
-             '{"chezmoi":{"os":"darwin"},"machine_type":"mac-personal"}'],
-            input=source, text=True, capture_output=True, check=True).stdout
+        rendered = render("mac-personal", "darwin", source)
         apps = self.root / "Applications"
         (apps / "Tailscale.app").mkdir(parents=True)
-        (apps / "Karabiner-Elements.app").mkdir()
         self.write_command("brew", 'echo "$*" >> "$FIXTURE/brew-calls"\n')
-        self.write_command("bun", "exit 0\n")
-        composio = self.root / ".composio/composio"
-        composio.parent.mkdir()
-        composio.touch()
-        composio.chmod(0o755)
-        script = rendered.replace("$HOME", str(self.root)).replace("/Applications/", f"{apps}/")
-        subprocess.run(["/bin/bash"], input=script, text=True, env=self.env,
+        # Execute just this one known guard with a fake brew. Never run the installer.
+        guard = '[ -d "/Applications/Tailscale.app" ] || brew install --cask --adopt tailscale-app'
+        self.assertIn(guard, rendered.splitlines())
+        script = guard.replace("/Applications/", f"{apps}/")
+        env = {"PATH": str(self.bin), "FIXTURE": str(self.root), "HOME": str(self.root)}
+        subprocess.run(["/bin/bash"], input=script, text=True, env=env, cwd=self.root,
                        capture_output=True, check=True, timeout=5)
-        calls = (self.root / "brew-calls").read_text()
-        self.assertNotIn("tailscale-app", calls)
+        # A skipped installation never creates the fake brew's call log.
+        self.assertEqual(self.calls("brew"), [])
         # Bootstrap must still install the app when it is absent.
         (apps / "Tailscale.app").rmdir()
-        subprocess.run(["/bin/bash"], input=script, text=True, env=self.env,
+        subprocess.run(["/bin/bash"], input=script, text=True, env=env, cwd=self.root,
                        capture_output=True, check=True, timeout=5)
-        self.assertIn("install --cask --adopt tailscale-app",
-                      (self.root / "brew-calls").read_text())
+        self.assertEqual(self.calls("brew"), ["install --cask --adopt tailscale-app"])
 
 
 if __name__ == "__main__":

@@ -1,33 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+{{ $machine := index .machines .machine_type -}}
+{{ if or (not $machine) (ne $machine.os .chezmoi.os) -}}
+{{ fail "Unknown machine type or wrong OS for machine type" }}
+{{ end -}}
 {{ if eq .chezmoi.os "darwin" -}}
+{{ $formulae := concat .packages.common .packages.darwin.formulae (get $machine "formulae" | default list) -}}
+{{ $casks := merge (dict) (get $machine "casks" | default dict) .packages.darwin.casks -}}
 echo "==> Installing macOS packages via Homebrew..."
-brew install mosh jq gh starship terminal-notifier ripgrep bat glow git-delta herdr fd fzf zoxide tmux oven-sh/bun/bun
-# et is in homebrew/core now — avoid the MisterTea/et tap, whose untrusted-tap
-# status makes `brew autoremove` orphan et's deps (libsodium, curl). See b83724b era.
-brew install et
-# Guard: reinstalling an existing cask upgrades it, which quits the running app
-# and needs sudo that unattended runs cannot give.
-[ -d /Applications/iTerm.app ] || brew install --cask iterm2
-[ -d /Applications/Ghostty.app ] || brew install --cask ghostty
-brew install --cask font-jetbrains-mono-nerd-font
-brew install --cask 1password-cli
-# Guard: the app may already exist from a direct download, which makes the cask install fail.
-[ -d /Applications/Karabiner-Elements.app ] || brew install --cask karabiner-elements
-{{ if eq .machine_type "mac-dev" -}}
-# Open-source tailscaled as a boot-time system daemon — deliberately NOT the GUI
-# app, which only runs inside a logged-in user session. Registration happens in
-# the dev-server script; auth stays a manual `tailscale up`. See ADR 0004.
-brew install tailscale
-{{ else -}}
-# GUI app for the interactive laptop. Upgrading this cask invokes sudo, which
-# fails under launchd. Leave existing installations to interactive app updates.
-[ -d /Applications/Tailscale.app ] || brew install --cask --adopt tailscale-app
-# Herdr desktop app (separate from the `herdr` TUI) plus the herdr-core runtime
-# it needs, so first launch skips the "Install it for me" prompt. The installer
-# verifies checksum and code signature; both self-update afterwards.
-[ -d /Applications/Herdr.app ] || brew install --cask herdr-app
+brew install {{ join " " $formulae }}
+# Reinstalling an app cask can quit a running app or require interactive sudo.
+{{ range $name, $app := $casks -}}
+{{ if $app }}[ -d "/Applications/{{ $app }}.app" ] || {{ end }}brew install --cask {{ if eq $name "tailscale-app" }}--adopt {{ end }}{{ $name }}
+{{ end -}}
+{{ if hasKey $casks "herdr-app" -}}
+# Herdr desktop needs the separate self-updating herdr-core runtime.
 [ -x "$HOME/.local/bin/herdr-core" ] || curl -fsSL https://releases.herdr.dev/core/install.sh | sh
 {{ end -}}
 
@@ -48,7 +36,7 @@ else
 fi
 
 "${SUDO[@]}" apt-get update
-"${SUDO[@]}" apt-get install -y jq mosh zsh gh ripgrep bat fd-find fzf git-delta zoxide unzip openssh-server
+"${SUDO[@]}" apt-get install -y --no-remove {{ join " " (concat .packages.common .packages.linux.apt (get $machine "apt" | default list)) }}
 
 # Glow's official signed APT repository supports amd64 and arm64 dev boxes.
 if [ ! -f /etc/apt/sources.list.d/charm.list ]; then
@@ -60,11 +48,11 @@ if [ ! -f /etc/apt/sources.list.d/charm.list ]; then
     "${SUDO[@]}" tee /etc/apt/sources.list.d/charm.list > /dev/null
 fi
 "${SUDO[@]}" apt-get update
-"${SUDO[@]}" apt-get install -y glow
-if [ "$(uname -m)" = aarch64 ]; then
-  # herdr-file-viewer publishes no Linux ARM64 binary; its plugin hook builds it.
-  "${SUDO[@]}" apt-get install -y build-essential
-fi
+"${SUDO[@]}" apt-get install -y --no-remove glow
+{{ if eq .chezmoi.arch "arm64" -}}
+# herdr-file-viewer publishes no Linux ARM64 binary; its plugin hook builds it.
+"${SUDO[@]}" apt-get install -y --no-remove build-essential
+{{ end -}}
 
 # Ubuntu names the executable batcat; plugins invoke bat directly.
 install -d "$HOME/.local/bin"
@@ -81,15 +69,13 @@ if [ -z "$herdr_version" ] || \
   curl -fsSL https://herdr.dev/install.sh | sh
 fi
 
-{{ if or (eq .machine_type "linux-dev") (eq .machine_type "dgx-spark") -}}
 # Eternal Terminal
 if ! grep -qr "jgmath2000/et" /etc/apt/sources.list.d/ 2>/dev/null; then
   echo "==> Adding Eternal Terminal PPA..."
   "${SUDO[@]}" add-apt-repository -y ppa:jgmath2000/et
   "${SUDO[@]}" apt-get update
 fi
-"${SUDO[@]}" apt-get install -y et
-{{ end -}}
+"${SUDO[@]}" apt-get install -y --no-remove et
 
 # 1Password CLI
 if ! command -v op &>/dev/null; then
@@ -105,10 +91,10 @@ if ! command -v op &>/dev/null; then
   curl -sS https://downloads.1password.com/linux/keys/1password.asc | \
     "${SUDO[@]}" gpg --dearmor --output /usr/share/debsig/keyrings/AC2D62742012EA22/debsig.gpg
   "${SUDO[@]}" apt-get update
-  "${SUDO[@]}" apt-get install -y 1password-cli
+  "${SUDO[@]}" apt-get install -y --no-remove 1password-cli
 fi
 
-{{ if eq .machine_type "dgx-spark" -}}
+{{ if $machine.tailscale -}}
 # Tailscale supports Ubuntu on arm64. Authentication remains an explicit step so
 # no reusable tailnet credential is stored in this repo.
 if ! command -v tailscale &>/dev/null; then
@@ -131,6 +117,8 @@ if ! command -v bun &>/dev/null; then
 fi
 
 {{ end -}}
+
+{{ template "install-infinitary.sh" . }}
 
 # Composio CLI (both platforms) -- standalone binary, symlinked into ~/.local/bin.
 # The upstream installer appends a "# Composio CLI" block to ~/.zshrc, but this

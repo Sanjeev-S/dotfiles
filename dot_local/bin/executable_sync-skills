@@ -1,201 +1,234 @@
-#!/usr/bin/env bash
-# Daily refresh for external skill sources.
-# Called from dotup; on any sub-step failure, exits 1 so the zsh banner
-# names "skills" as the failed step. Missing tools (npx) are silently
-# skipped — not counted as failures.
-#
-# npx skills: ensure desired GitHub packages are installed globally for
-# Claude / Codex / Cursor, then `npx skills update -g -y` refreshes via
-# the lockfile at ~/.agents/.skill-lock.json.
-#
-# herdr skill: regenerated from the installed binary (`herdr --skill`) into
-# ~/.local/share/herdr-skill and symlinked into Claude / Codex. Herdr is
-# expected on every machine, so a missing binary FAILS the step.
+#!/usr/bin/env python3
+"""Refresh managed portable skills. Called by bootstrap and dotup."""
+import argparse
+import configparser
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
 
-set -uo pipefail
 
-# mise-managed npx lands in a non-standard PATH entry. dotup runs us from a
-# systemd/launchd-minimal env, so make it findable.
-export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"
+HOME = Path.home()
+SHARE = HOME / ".local/share"
+MATT = SHARE / "mattpocock-skills"
+CATEGORIES = [MATT / "skills" / group for group in ("engineering", "productivity")]
+HERDR = SHARE / "herdr-skill"
+ACADEMIC = SHARE / "academic-research-skills"
+UNIVERSAL = HOME / ".agents/skills"
 
-CLAUDE_SKILLS_DIR="$HOME/.claude/skills"
-CODEX_SKILLS_DIR="$HOME/.codex/skills"
-CURSOR_SKILLS_DIR="$HOME/.cursor/skills"
-failed=()
 
-# Agents that receive npx-installed skills (skills CLI agent ids).
-NPX_SKILLS_AGENTS=(claude-code codex cursor)
+def config():
+    data = json.loads((HOME / ".config/dotfiles/skills.json").read_text())
+    exclude, academic = data["exclude"], data["academic"]
+    if not isinstance(exclude, dict) or set(exclude) != {"claude", "codex", "cursor"}:
+        raise ValueError("expected claude, codex and cursor under exclude")
+    for names in [academic, *exclude.values()]:
+        if not isinstance(names, list) or not all(
+            isinstance(name, str) and re.fullmatch(r"[a-z0-9][a-z0-9._-]*", name)
+            for name in names
+        ):
+            raise ValueError("invalid skill names in skills.json")
+    return exclude, academic
 
-run_step() {
-  local name="$1"; shift
-  echo "==> [$name] $*"
-  if "$@"; then
-    echo "==> [$name] ok"
-  else
-    local rc=$?
-    echo "==> [$name] FAILED (exit $rc)"
-    failed+=("$name")
-    return "$rc"
-  fi
-}
 
-npx_skill_present() {
-  local name="$1"
-  # Canonical store is ~/.agents/skills/; Claude gets a symlink, Cursor/Codex
-  # load the universal dir directly.
-  [ -e "$HOME/.agents/skills/$name" ] \
-    || [ -e "$CLAUDE_SKILLS_DIR/$name" ] \
-    || [ -e "$CODEX_SKILLS_DIR/$name" ] \
-    || [ -e "$CURSOR_SKILLS_DIR/$name" ]
-}
+def run(*args):
+    return subprocess.run(args, check=True, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
 
-# Install a GitHub skill package if a sentinel skill is missing.
-# Args: step-name sentinel-skill source [skills-cli --skill args...]
-ensure_npx_skill_pkg() {
-  local step="$1"
-  local sentinel="$2"
-  local source="$3"
-  shift 3
 
-  if npx_skill_present "$sentinel"; then
-    echo "==> [$step] already present ($sentinel)"
-    return 0
-  fi
+def checkout(path, slug, relink_only):
+    """Only update a clean clone with the expected origin."""
+    url = f"https://github.com/{slug}.git"
+    if path.is_symlink() or (path / ".git").is_symlink():
+        raise ValueError("preserving symlinked checkout")
+    if not relink_only and not path.exists():
+        run("git", "clone", "--depth", "1", "--single-branch", url, path)
+        return True
+    if not (path / ".git").is_dir():
+        raise ValueError(f"missing managed checkout for {slug}")
+    git = ("git", "-C", path)
+    if relink_only:
+        # Offline repair must also reject a checkout that failed the origin
+        # check during refresh. Only accept the simple layout created above.
+        local = path / ".git/config"
+        if local.is_symlink():
+            raise ValueError("preserving symlinked checkout metadata")
+        metadata = configparser.RawConfigParser()
+        try:
+            metadata.read(local, encoding="utf-8")
+            origin = metadata.get('remote "origin"', "url", fallback=None)
+        except (configparser.Error, UnicodeError):
+            raise ValueError("cannot verify cached checkout") from None
+    else:
+        origin = run(*git, "remote", "get-url", "origin").strip().decode()
+    if origin != url:
+        raise ValueError("preserving checkout with different origin")
+    if relink_only:
+        return True
+    if run(*git, "status", "--porcelain", "--untracked-files=normal"):
+        raise ValueError("preserving checkout with local changes")
+    run(*git, "pull", "--ff-only", "--quiet", "origin")
+    return True
 
-  local agent_args=()
-  local agent
-  for agent in "${NPX_SKILLS_AGENTS[@]}"; do
-    agent_args+=(--agent "$agent")
-  done
 
-  run_step "$step" npx -y skills add "$source" \
-    -g -y \
-    "${agent_args[@]}" \
-    "$@"
-}
+def refresh_herdr(relink_only):
+    if relink_only:
+        if not skill(HERDR):
+            raise ValueError("missing cached Herdr skill")
+        return
+    content = run("herdr", "--skill")
+    if not content.strip():
+        raise ValueError("herdr --skill returned no content")
+    dest = HERDR / "SKILL.md"
+    if HERDR.is_symlink() or dest.is_symlink():
+        raise ValueError("preserving symlinked Herdr source")
+    HERDR.mkdir(exist_ok=True)
+    if dest.is_file() and dest.read_bytes() == content:
+        return
+    with tempfile.TemporaryDirectory(dir=HERDR) as stage:
+        tmp = Path(stage) / "SKILL.md"
+        tmp.write_bytes(content)
+        tmp.replace(dest)
 
-# --- mattpocock-skills ---
-# (Stale in-skills clones from older installs are removed by the cleanups
-# chezmoiscript; here we just keep the shared clone current and relink.)
-# Shared clone lives OUTSIDE any agent's skills dir, so Claude Code doesn't
-# discover each skill twice (once via the repo's own SKILL.md tree, once via
-# our symlinks). Both agents symlink into this single clone — see link loop
-# below. Self-bootstraps so sync-skills works on a fresh box without the
-# install script having run first.
-MP_REPO="$HOME/.local/share/mattpocock-skills"
-if [ -d "$MP_REPO/.git" ]; then
-  run_step matt-pull git -C "$MP_REPO" pull --ff-only --quiet
-elif [ ! -e "$MP_REPO" ]; then
-  run_step matt-clone git clone --single-branch --depth 1 \
-    https://github.com/mattpocock/skills.git "$MP_REPO"
-fi
 
-link_matt_skills() {
-  local dest_root="$1"
-  local link_ok=1
+def skill(path):
+    doc = path / "SKILL.md"
+    return not path.is_symlink() and not doc.is_symlink() and doc.is_file()
 
-  mkdir -p "$dest_root" || return 1
 
-  for category in engineering productivity; do
-    for src in "$MP_REPO/skills/$category"/*/; do
-      [ -f "$src/SKILL.md" ] || continue
-      name="$(basename "$src")"
-      dest="$dest_root/$name"
-      if [ -L "$dest" ] || [ ! -e "$dest" ]; then
-        ln -sfn "$src" "$dest" || link_ok=0
-      fi
-    done
-  done
+def matt_skills(relink_only):
+    checkout(MATT, "mattpocock/skills", relink_only)
+    result = {}
+    for group in CATEGORIES:
+        if group.is_symlink() or group.parent.is_symlink():
+            raise ValueError("unexpected Matt skill directory")
+        for path in group.iterdir():
+            if not path.name.startswith(".") and skill(path):
+                if path.name in result:
+                    raise ValueError(f"duplicate Matt skill {path.name}")
+                result[path.name] = path
+    if not result:
+        raise ValueError("missing Matt skills")
+    return result
 
-  [ "$link_ok" -eq 1 ]
-}
 
-# Symlink loop — runs independent of the pull outcome so previously-unlinked
-# skills (e.g. added upstream between dotup runs) still get linked.
-if [ -d "$MP_REPO/skills" ]; then
-  for target in claude codex; do
-    case "$target" in
-      claude) dest_root="$CLAUDE_SKILLS_DIR" ;;
-      codex) dest_root="$CODEX_SKILLS_DIR" ;;
-    esac
+def academic_skill(name, refreshed):
+    # Existing npx installs are independently owned. Keep using the same
+    # source without changing that store or its lockfile.
+    existing = UNIVERSAL / name
+    if existing.is_symlink() or existing.exists():
+        if not skill(existing):
+            raise ValueError(f"review independent .agents/skills/{name}")
+        print(f"==> {name} uses an independent .agents copy, review updates separately")
+        return existing
+    if refreshed:
+        matches = [p.parent for p in ACADEMIC.rglob(f"{name}/SKILL.md") if skill(p.parent)]
+        if len(matches) != 1:
+            raise ValueError(f"expected one upstream skill named {name}")
+        return matches[0]
 
-    echo "==> [matt-link-$target] re-linking engineering/ + productivity/ to $dest_root"
-    if link_matt_skills "$dest_root"; then
-      echo "==> [matt-link-$target] ok"
-    else
-      echo "==> [matt-link-$target] FAILED"
-      failed+=("matt-link-$target")
-    fi
-  done
-fi
 
-# --- herdr skill ---
-# Herdr ships its agent skill inside the binary, so the canonical copy is
-# generated rather than cloned, then linked like the mattpocock skills above.
-# The packages chezmoiscript installs Herdr everywhere; a missing binary is a
-# real fault, so this step fails (dotup banner names "skills") instead of
-# skipping like npx does.
-HERDR_SKILL_DIR="$HOME/.local/share/herdr-skill"
+def points_to(link, target):
+    # Match the link itself, never follow a chain through an unrelated path.
+    return link.is_symlink() and os.readlink(link).rstrip("/") in (
+        str(target), os.path.relpath(target, link.parent)
+    )
 
-sync_herdr_skill() {
-  local tmp version dest link_ok=1
 
-  if ! command -v herdr >/dev/null 2>&1; then
-    echo "    herdr not on PATH; it is expected on every machine" >&2
-    return 1
-  fi
-  version="$(herdr --version 2>/dev/null || echo unknown)"
+def prune_gstack(root):
+    """Only Claude's old gstack installer created these wrapper directories."""
+    old = root / "gstack"
+    if old.exists() or old.is_symlink():
+        return
+    for wrapper in root.iterdir():
+        if wrapper.name.startswith("."):
+            continue
+        source = old / wrapper.name
+        if wrapper.is_symlink():
+            if points_to(wrapper, source) and not wrapper.exists():
+                wrapper.unlink()
+            continue
+        if not wrapper.is_dir():
+            continue
+        if not points_to(wrapper / "SKILL.md", source / "SKILL.md"):
+            continue
+        for entry in wrapper.iterdir():
+            if points_to(entry, source / entry.name) and not entry.exists():
+                entry.unlink()
+        # Never remove a wrapper with any other entries, including dotfiles.
+        if not any(wrapper.iterdir()):
+            wrapper.rmdir()
 
-  mkdir -p "$HERDR_SKILL_DIR" || return 1
-  tmp="$(mktemp "$HERDR_SKILL_DIR/.SKILL.md.XXXXXX")" || return 1
-  if ! herdr --skill > "$tmp" || [ ! -s "$tmp" ]; then
-    rm -f "$tmp"
-    echo "    herdr --skill failed or produced no output" >&2
-    return 1
-  fi
-  if cmp -s "$tmp" "$HERDR_SKILL_DIR/SKILL.md"; then
-    rm -f "$tmp"
-    echo "    unchanged ($version)"
-  else
-    chmod 644 "$tmp" && mv -f "$tmp" "$HERDR_SKILL_DIR/SKILL.md" || return 1
-    echo "    updated ($version)"
-  fi
 
-  # Same guard as link_matt_skills: only create or repoint a symlink, never
-  # replace a real file or directory.
-  for dest in "$CLAUDE_SKILLS_DIR/herdr" "$CODEX_SKILLS_DIR/herdr"; do
-    mkdir -p "$(dirname "$dest")" || return 1
-    if [ -L "$dest" ] || [ ! -e "$dest" ]; then
-      ln -sfn "$HERDR_SKILL_DIR" "$dest" || link_ok=0
-    else
-      echo "    $dest exists and is not a symlink; remove it manually" >&2
-      link_ok=0
-    fi
-  done
-  [ "$link_ok" -eq 1 ]
-}
+def publish(agent, excluded, sources, matt_refreshed):
+    root = HOME / f".{agent}" / "skills"
+    if root.parent.is_symlink() or root.is_symlink():
+        raise ValueError("preserving symlinked skills root")
+    root.mkdir(parents=True, exist_ok=True)
+    if agent == "claude":
+        prune_gstack(root)
+    if matt_refreshed:
+        for entry in root.iterdir():
+            if entry.is_symlink() and not entry.exists() and any(
+                points_to(entry, group / entry.name) for group in CATEGORIES
+            ):
+                entry.unlink()
+    for name, source in sources.items():
+        dest = root / name
+        if name in excluded:
+            if source.parent != UNIVERSAL and points_to(dest, source):
+                dest.unlink()
+            continue
+        if source.parent == UNIVERSAL and agent in ("codex", "cursor"):
+            continue  # Already discovered via ~/.agents/skills.
+        if points_to(dest, source):
+            continue
+        if dest.is_symlink() or dest.exists():
+            print(f"==> {agent}/{name} has an independent entry, preserving it")
+            continue
+        dest.symlink_to(source)
 
-run_step herdr-skill sync_herdr_skill
 
-# --- npx skills (Agent Skills ecosystem) ---
-# First run installs missing packages; every run refreshes via lockfile hashes.
-if command -v npx >/dev/null 2>&1; then
-  # deer-flow ships many skills — pin academic-paper-review only.
-  ensure_npx_skill_pkg npx-deer-flow-review academic-paper-review \
-    bytedance/deer-flow --skill academic-paper-review
+def main(relink_only):
+    os.environ["PATH"] = f"{SHARE}/mise/shims:{HOME}/.local/bin:{os.environ['PATH']}"
+    exclude, academic = config()
+    SHARE.mkdir(parents=True, exist_ok=True)
+    failures = []
 
-  # academic-research-skills: deep-research, academic-paper,
-  # academic-paper-reviewer, academic-pipeline
-  ensure_npx_skill_pkg npx-academic-research deep-research \
-    Imbad0202/academic-research-skills --skill '*'
+    def attempt(label, action, *args):
+        try:
+            return action(*args)
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            failures.append(label)
+            print(f"==> [skills/{label}] {error}", file=sys.stderr)
 
-  run_step npx-skills-update npx -y skills update -g -y
-else
-  echo "==> [npx-skills] skipped (npx not in PATH)"
-fi
+    matt = attempt("matt", matt_skills, relink_only)
+    sources = dict(matt or {})
+    attempt("herdr", refresh_herdr, relink_only)
+    if skill(HERDR):
+        sources["herdr"] = HERDR
+    if academic:
+        refreshed = False
+        if not relink_only or not all(skill(UNIVERSAL / name) for name in academic):
+            refreshed = attempt("academic", checkout, ACADEMIC,
+                                "Imbad0202/academic-research-skills", relink_only)
+        for name in academic:
+            source = attempt(name, academic_skill, name, refreshed)
+            if source:
+                sources[name] = source
+    for agent, excluded in exclude.items():
+        attempt(agent, publish, agent, excluded, sources, matt is not None)
+    return int(bool(failures))
 
-if [ "${#failed[@]}" -gt 0 ]; then
-  echo "==> sync-skills FAILED: ${failed[*]}" >&2
-  exit 1
-fi
-echo "==> sync-skills ok"
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--relink-only", action="store_true",
+                        help="repair links from cached skills without running Git or Herdr")
+    try:
+        sys.exit(main(parser.parse_args().relink_only))
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        sys.exit(f"==> [skills] {error}")

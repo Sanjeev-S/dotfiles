@@ -8,6 +8,12 @@ rotate-op-token.sh
 bootstrap-mac.sh
 .gitignore
 
+# Local-only service account and any pre-migration caches. Never import.
+.config/dotfiles/private
+.config/dotfiles/private/**
+.config/dotfiles/.env
+.config/dotfiles/secrets.sh
+
 {{ if ne .machine_type "mac-personal" }}
 # ssh client config (1Password IdentityAgent) is mac-personal only;
 # .ssh/authorized_keys deploys everywhere so dev boxes trust the laptop's key
