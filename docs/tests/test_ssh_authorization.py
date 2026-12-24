@@ -7,7 +7,6 @@ import unittest
 
 
 REPO = Path(__file__).resolve().parents[2]
-BRIDGE_KEY = "AAAAC3NzaC1lZDI1NTE5AAAAICXIuQIK5WhiXmjnp/YgySVjPI1YYk6KnTxg60qYKwQS"
 LAPTOP_KEY = "AAAAC3NzaC1lZDI1NTE5AAAAIM7UFblY3Ruks3HMyZnLjNfXHXW3jP7x7OpfwBmh3RrG"
 
 
@@ -26,16 +25,12 @@ class SSHAuthorizationTests(unittest.TestCase):
         self.assertIn(LAPTOP_KEY, result.stdout)
         return result.stdout
 
-    def test_hetzner_root_keeps_bridge_key_after_dotfiles_apply(self):
-        self.assertIn(BRIDGE_KEY, self.render("linux-dev", "ubuntu-16gb-hel1-1", "root"))
-
-    def test_bridge_does_not_gain_access_to_other_accounts_or_hosts(self):
+    def test_only_the_laptop_key_is_authorized(self):
         for identity in [
-            ("linux-dev", "another-host", "root"),
-            ("linux-dev", "ubuntu-16gb-hel1-1", "another-user"),
-            ("mac-dev", "ubuntu-16gb-hel1-1", "root"),
+            ("linux-dev", "cloud-box", "root"),
+            ("mac-dev", "macmini", "sanjeevsuresh"),
             ("mac-personal", "laptop", "sanjeevsuresh"),
             ("dgx-spark", "dgx-spark", "sanjeevsuresh"),
         ]:
             with self.subTest(identity=identity):
-                self.assertNotIn(BRIDGE_KEY, self.render(*identity))
+                self.assertEqual(self.render(*identity).count("ssh-ed25519 "), 1)
