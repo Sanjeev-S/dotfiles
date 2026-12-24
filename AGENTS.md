@@ -78,5 +78,5 @@ about a day. Keep unfinished work in a separate checkout.
 ## Maintenance
 
 - Start with `dot-health status` (over SSH for another machine).
-- Asked to look after these machines? [ADR 0010](docs/adr/0010-maintenance.md) says how it works and when to check with the owner.
+- Asked to look after the fleet? [ADR 0010](docs/adr/0010-maintenance.md) says how it works and when to check with the owner.
 - Run `python3 -I -B docs/tests/offline.py` before merging. Pass a suite name for one.

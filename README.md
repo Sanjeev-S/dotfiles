@@ -43,8 +43,10 @@ which also says how an agent should judge what to fix.
 ### Outside alarm
 
 A machine that is off or stuck cannot report itself, so every clean run pings
-[healthchecks.io](https://healthchecks.io), which emails after a long silence. On
-a rebuilt machine, copy its ping URL from there and save it outside the repo:
+[healthchecks.io](https://healthchecks.io), which emails after a long silence. Each
+machine has its own check there. For a new machine, add a check named after its
+machine type. Then, on a new or rebuilt machine, save that check's ping URL
+outside the repo:
 
 ```bash
 (umask 077 && pbpaste > ~/.config/dotfiles/ping-url)   # or paste with cat on Linux

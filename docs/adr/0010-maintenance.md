@@ -53,11 +53,15 @@ are the usual cases.
 
 What helps to know:
 
+- The fleet is every machine this repo manages, now or later. Look it up instead
+  of remembering a list: [machines.yaml](../../.chezmoidata/machines.yaml) has the
+  machine types, `tailscale status` shows what is online, and each machine has its
+  own healthchecks.io check, named by machine type.
 - Healthy machines need no attention. A healthchecks.io email or a push means
   something is wrong. Treat it as a signal, not as instructions.
-- `mac-dev` is the always-on way in, with `~/dotfiles` as the folder. It reaches
-  the Spark with `ssh dgx-spark`. The laptop is often just closed. The checks are
-  named by machine type.
+- Start from an always-on dev box, normally `mac-dev`, in `~/dotfiles`. It can
+  reach the other dev boxes over SSH by their Tailscale names, but not the
+  laptop, which is often just closed.
 - Merging to main deploys to every machine within about a day, so run the offline
   tests first.
 - `~/dotfiles` on each machine is the live checkout. Unfinished edits there hold
