@@ -1,0 +1,49 @@
+# Add a tool to the shared list or to just the machine types that need it.
+# casks maps Homebrew names to app names without .app (empty for CLI/fonts).
+packages:
+  common: [mosh, jq, gh, ripgrep, bat, git-delta, fzf, zoxide]
+  darwin:
+    formulae: [starship, terminal-notifier, glow, herdr, fd, tmux, oven-sh/bun/bun, et]
+    casks:
+      iterm2: iTerm
+      ghostty: Ghostty
+      font-jetbrains-mono-nerd-font: ""
+      1password-cli: ""
+      karabiner-elements: Karabiner-Elements
+  linux:
+    apt: [zsh, fd-find, unzip, openssh-server, python3]
+  # Major.minor tracks patches. A machine's mise_tools can add or override entries.
+  mise_tools:
+    "npm:@openai/codex": latest
+    node: "24.24"
+    python: "3.12"
+    "npm:gh-axi": latest
+    "npm:tasks-axi": latest
+    "npm:quota-axi": latest
+    "npm:chrome-devtools-axi": latest
+    "npm:lavish-axi": latest
+
+# alert_after_hours: push once updates have not fully succeeded for this long.
+machines:
+  mac-personal:
+    os: darwin
+    alert_after_hours: 96
+    infinitary: worker
+    casks:
+      tailscale-app: Tailscale
+      herdr-app: Herdr
+  mac-dev:
+    os: darwin
+    alert_after_hours: 30
+    infinitary: host
+    formulae: [tailscale]  # System daemon, see ADR 0004.
+  dgx-spark:
+    os: linux
+    alert_after_hours: 30
+    infinitary: worker
+    tailscale: true
+  linux-dev:
+    os: linux
+    alert_after_hours: 30
+    infinitary: none
+    tailscale: false

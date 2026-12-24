@@ -1,0 +1,14 @@
+{{- $machine := index .machines .machine_type -}}
+{{- if or (not $machine) (ne $machine.os .chezmoi.os) -}}
+{{ fail "Unknown machine type or wrong OS for machine type" }}
+{{- end -}}
+{{- $tools := merge (dict) (get $machine "mise_tools" | default dict) .packages.mise_tools -}}
+[tools]
+# Keep Codex ahead of any global npm copy bundled with Node.
+"npm:@openai/codex" = {{ index $tools "npm:@openai/codex" | quote }}
+{{ range $name, $version := omit $tools "npm:@openai/codex" -}}
+{{ $name | quote }} = {{ $version | quote }}
+{{ end }}
+
+[settings]
+idiomatic_version_file_enable_tools = ["node", "python"]

@@ -1,10 +1,17 @@
 #!/usr/bin/env bash
-# Update dotfiles, mise, Node, Claude Code, Codex CLI, Cursor agent CLI, the Firstmate
+# Update dotfiles, mise, Node, Python, Claude Code, Codex CLI, Cursor agent CLI, the Firstmate
 # toolchain (axi packages, treehouse, no-mistakes), and external skills.
 # Runs hourly via launchd/systemd-user; no-ops if successful run < 24h ago.
-# Failure surfaces as a banner in zsh sessions; see ADR 0001.
+# Failure surfaces as a banner in zsh sessions, and as a push once updates are
+# overdue. No model runs here. See ADRs 0001 and 0010.
 
 set -uo pipefail
+
+# Vendor installers run below. Never hand them credentials from a caller's shell.
+unset OP_SERVICE_ACCOUNT_TOKEN NTFY_TOPIC OPENROUTER_API_KEY HF_TOKEN COMPOSIO_MCP_KEY \
+  RUNPOD_API_KEY RUNPOD_S3_ACCESS_KEY RUNPOD_S3_SECRET_KEY THUNDERCOMPUTE_TOKEN \
+  WANDB_API_KEY PANGRAM_API_KEY
+cd "$HOME" || exit 1  # Never pick up the caller's project-local mise config.
 
 STATE_DIR="$HOME/.local/state/dotup"
 LAST_SUCCESS="$STATE_DIR/last-success"
@@ -12,6 +19,11 @@ LAST_FAILURE="$STATE_DIR/last-failure"
 RUN_LOG="$STATE_DIR/last-run.log"
 
 mkdir -p "$STATE_DIR" || exit 1
+
+# Seconds since a file last changed.
+age_of() {
+  echo $(( $(date +%s) - $(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1") ))
+}
 
 # Lock before checking freshness or opening the shared log. Keep this file:
 # the kernel releases the lock when the last inherited descriptor closes.
@@ -37,7 +49,7 @@ if [ "${1:-}" = "--force" ]; then
 fi
 
 if [ "$force" -eq 0 ] && [ -f "$LAST_SUCCESS" ]; then
-  age=$(( $(date +%s) - $(stat -c %Y "$LAST_SUCCESS" 2>/dev/null || stat -f %m "$LAST_SUCCESS") ))
+  age=$(age_of "$LAST_SUCCESS")
   if [ "$age" -lt 86400 ]; then
     [ -t 1 ] && echo "dotup: skipped (last success ${age}s ago, <24h); run 'dotup --force' to override"
     exit 0
@@ -50,7 +62,6 @@ fi
 exec > >(exec 9>&-; exec tee "$RUN_LOG") 2>&1
 
 export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"
-[ -f "$HOME/.config/dotfiles/.env" ] && . "$HOME/.config/dotfiles/.env"
 
 # Unattended runs kill a step that outlives this, so one stalled download
 # cannot block every later run. Runs from a terminal are left to Ctrl-C:
@@ -98,7 +109,32 @@ run_step() {
   fi
 }
 
-run_step chezmoi chezmoi update --force
+# Unfinished edits in the checkout are never applied or stashed. They put the
+# source update on hold, which only counts as a failure after three days.
+update_source() {
+  local repo="$HOME/dotfiles" held="$STATE_DIR/source-held" overwritten="$STATE_DIR/overwritten.diff" changes
+  changes=$(git -C "$repo" status --porcelain -- . ':(exclude)docs/research') || return 1
+  if [ -n "$changes" ] || [ "$(git -C "$repo" symbolic-ref -q --short HEAD)" != main ]; then
+    [ -f "$held" ] || touch "$held"
+    echo "    unfinished work in $repo; source update on hold"
+    [ "$(age_of "$held")" -lt 259200 ]
+    return
+  fi
+  rm -f "$held"
+  GIT_TERMINAL_PROMPT=0 git -C "$repo" pull --ff-only origin main || return 1
+  # The repo wins: apps rewrite their own managed config, and an unforced apply
+  # would stop at the first such file on every run. Keep what gets replaced.
+  (umask 077; chezmoi --source "$repo" --no-tty --no-pager diff --exclude=scripts > "$overwritten.tmp" 2>/dev/null)
+  if [ -s "$overwritten.tmp" ]; then
+    mv -f "$overwritten.tmp" "$overwritten"
+  else
+    rm -f "$overwritten.tmp"
+  fi
+  chezmoi --source "$repo" --no-tty apply --force
+}
+
+# First, so a bug in any later step cannot block the fix for it.
+run_step chezmoi update_source
 
 run_step secrets "$HOME/.local/bin/secrets-refresh"
 
@@ -152,7 +188,9 @@ update_codex() {
 
 run_step codex update_codex
 
+# Both stay on the major.minor line set in .chezmoidata/machines.yaml.
 run_step node mise upgrade -y --no-prune node
+run_step python mise upgrade -y --no-prune python
 
 # Firstmate toolchain: the axi packages are mise npm: tools (see
 # dot_config/mise/config.toml). Name them explicitly; a bare `mise upgrade`
@@ -168,17 +206,16 @@ run_step no-mistakes bash -c 'set -o pipefail; curl -fsSL https://raw.githubuser
 # for `mise exec` (the pinned Rust and Go that build Herdr plugins).
 run_step prune mise prune -y node npm:@openai/codex
 
+run_step health "$HOME/.local/bin/dot-health" check
+
 if [ ${#failed[@]} -eq 0 ]; then
-  rm -f "$LAST_FAILURE"
+  rm -f "$LAST_FAILURE" "$STATE_DIR/last-alert"
   touch "$LAST_SUCCESS"
   echo "==> dotup ok"
   exit 0
 fi
 
 failed_csv=$(IFS=,; echo "${failed[*]}")
-previous_failed=""
-[ -f "$LAST_FAILURE" ] && \
-  previous_failed=$(sed -n 's/.*"failed":"\([^"]*\)".*/\1/p' "$LAST_FAILURE")
 ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 printf '{"timestamp":"%s","host":"%s","failed":"%s","log":"%s"}\n' \
   "$ts" "$(hostname)" "$failed_csv" "$RUN_LOG" > "$LAST_FAILURE"
@@ -186,14 +223,7 @@ printf '{"timestamp":"%s","host":"%s","failed":"%s","log":"%s"}\n' \
 echo "==> dotup failed: $failed_csv"
 
 # The zsh banner stays the durable signal (ADR 0001), but nobody opens a shell
-# on a headless box. Push once per new failure, not on every hourly retry.
-if [ "$failed_csv" != "$previous_failed" ]; then
-  (
-    [ -f "$HOME/.config/dotfiles/secrets.sh" ] && . "$HOME/.config/dotfiles/secrets.sh"
-    [ -n "${NTFY_TOPIC:-}" ] || exit 0
-    curl -fsS --max-time 10 -d "dotup failed on $(hostname -s): $failed_csv" \
-      -H "Title: dotup failed" -H "Priority: high" -H "Tags: warning" \
-      "https://ntfy.sh/${NTFY_TOPIC}" >/dev/null
-  ) 9>&- || echo "==> ntfy push failed"
-fi
+# on a headless box. Hourly retries clear most failures, so this stays quiet
+# until updates are overdue, then pushes at most once a day.
+"$HOME/.local/bin/dot-health" alert "$failed_csv" 9>&-
 exit 1

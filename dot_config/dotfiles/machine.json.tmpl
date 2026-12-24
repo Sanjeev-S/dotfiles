@@ -1,0 +1,10 @@
+{{- $machine := index .machines .machine_type -}}
+{{- if or (not $machine) (ne $machine.os .chezmoi.os) -}}
+{{ fail "Unknown machine type or wrong OS for machine type" }}
+{{- end -}}
+{
+  "machine_type": {{ .machine_type | toJson }},
+  "infinitary": {{ $machine.infinitary | toJson }},
+  "alert_after_hours": {{ $machine.alert_after_hours }},
+  "mise_tools": {{ merge (dict) (get $machine "mise_tools" | default dict) .packages.mise_tools | toJson }}
+}

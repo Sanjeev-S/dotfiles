@@ -1,0 +1,118 @@
+#!/usr/bin/python3 -I
+"""Plain checks for this machine. No model, no repairs, no log contents.
+
+dot-health check        verify the main tools run on their pinned lines
+dot-health alert STEPS  push if updates are overdue, at most once a day
+dot-health status       print this machine's state as JSON, exit 1 if overdue
+"""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+HOME = Path.home()
+STATE = HOME / ".local/state/dotup"
+RUNTIMES = ("node", "python")
+
+
+def read(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def machine():
+    return read(HOME / ".config/dotfiles/machine.json")
+
+
+def hours_since(name):
+    try:
+        return round((time.time() - (STATE / name).stat().st_mtime) / 3600, 1)
+    except OSError:
+        return None
+
+
+def overdue():
+    age = hours_since("last-success")
+    return age is None or age > machine().get("alert_after_hours", 30)
+
+
+def output(*args):
+    try:
+        return subprocess.run(args, cwd=HOME, text=True, timeout=30, check=True, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def version(text):
+    found = re.search(r"\d+\.\d+\.\d+", text)
+    return found[0] if found else None
+
+
+def check():
+    pins = machine().get("mise_tools", {})
+    versions = {name: version(output(name, "--version")) for name in (*RUNTIMES, "codex", "claude")}
+    bad = [name for name, found in versions.items()
+           if not found or (name in RUNTIMES and not (found + ".").startswith(pins.get(name, "missing") + "."))]
+    # Advisory: a newer minor in the same major, for the owner to review.
+    newer = {}
+    for name in RUNTIMES:
+        pin = pins.get(name, "")
+        latest = version(output("mise", "latest", f"{name}@{pin.split('.')[0]}"))
+        if latest and not (latest + ".").startswith(pin + "."):
+            newer[name] = latest
+    temp = STATE / "versions.json.tmp"
+    temp.write_text(json.dumps({"versions": versions, "newer": newer}))
+    temp.replace(STATE / "versions.json")
+    for name in bad:
+        print(f"dot-health: {name} is missing, broken or off its pinned line ({versions[name]})")
+    return int(bool(bad))
+
+
+def alert(steps):
+    since = hours_since("last-alert")
+    if not overdue() or (since is not None and since < 23):
+        return 0
+    age = hours_since("last-success")
+    message = (f"{machine().get('machine_type', 'unknown machine')}: "
+               f"{'never updated' if age is None else f'no clean update for {age:.0f}h'}. Failing: {steps}")
+    try:
+        sent = subprocess.run([HOME / ".local/bin/dot-notify", "dotup failed", message],
+                              timeout=60, stdin=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        sent = False
+    if sent:
+        (STATE / "last-alert").touch()
+    else:
+        print("dot-health: alert not delivered, will retry on the next run")
+    return 0
+
+
+def status():
+    late = overdue()
+    print(json.dumps({
+        "machine_type": machine().get("machine_type"),
+        "overdue": late,
+        "hours_since_success": hours_since("last-success"),
+        "failed": [step for step in read(STATE / "last-failure").get("failed", "").split(",") if step],
+        "source_held_hours": hours_since("source-held"),
+        "revision": output("git", "-C", str(HOME / "dotfiles"), "rev-parse", "--short", "HEAD").strip() or None,
+        **read(STATE / "versions.json"),
+    }, indent=2))
+    return int(late)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    if sys.argv[1:] == ["check"]:
+        sys.exit(check())
+    if len(sys.argv) == 3 and sys.argv[1] == "alert":
+        sys.exit(alert(sys.argv[2]))
+    if sys.argv[1:] == ["status"]:
+        sys.exit(status())
+    sys.exit(__doc__)

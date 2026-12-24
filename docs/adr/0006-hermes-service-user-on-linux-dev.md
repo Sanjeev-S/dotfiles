@@ -1,5 +1,8 @@
 # Hermes on linux-dev: dedicated `hermes` service user, not root
 
+**Retired 2026-12-24.** Hermes is no longer used, and its provisioning script and
+wrapper are gone from this repo. Kept for the reasoning if it returns.
+
 The personal Hermes Agent gateway (migrated 2026-08 from the Mac mini,
 `docs/plans/2026-08-16-hermes-mac-mini-handoff.md` era install) is a
 Telegram-reachable daemon with terminal/file/code-execution/browser tools. On

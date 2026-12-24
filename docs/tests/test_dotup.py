@@ -26,7 +26,21 @@ class DotupTests(unittest.TestCase):
         source = (REPO / "dot_local/bin/executable_dotup").read_text()
         self.script = self.root / "dotup"
         self.script.write_text(source.replace("$HOME", str(self.root)))
+        self.write_command("git", '''
+case "$3" in
+  symbolic-ref) echo main ;;
+  status) [ ! -e "$FIXTURE/dirty" ] || echo " M local" ;;
+  pull) echo "$*" >> "$FIXTURE/git-calls"; [ ! -e "$FIXTURE/no-network" ] ;;
+esac
+''')
+        self.write_command("dot-health", '''
+echo "$*" >> "$FIXTURE/health-calls"
+[ "$1" != check ] || [ ! -e "$FIXTURE/unhealthy" ]
+''')
         self.write_command("chezmoi", '''
+[ -z "$OP_SERVICE_ACCOUNT_TOKEN$HF_TOKEN$NTFY_TOPIC" ] || exit 21
+echo "$*" >> "$FIXTURE/chezmoi-calls"
+case "$*" in *" diff "*) cat "$FIXTURE/drift" 2>/dev/null; exit 0 ;; esac
 echo entered >> "$FIXTURE/entries"
 touch "$FIXTURE/entered"
 while [ -e "$FIXTURE/hold" ]; do sleep 0.05; done
@@ -41,10 +55,6 @@ case "$1" in
 esac
 ''')
         self.write_command("curl", '''
-if [[ "$*" == *ntfy.sh* ]]; then
-  echo "$*" >> "$FIXTURE/ntfy-calls"
-  exit 0
-fi
 if [ -e "$FIXTURE/fail" ] && [[ "$*" == *claude.ai* ]]; then
   echo 'exit 9'
 else
@@ -53,9 +63,11 @@ fi
 ''')
         secrets = self.root / ".config/dotfiles/secrets.sh"
         secrets.parent.mkdir(parents=True)
-        secrets.write_text("export NTFY_TOPIC=test-topic\n")
+        for path in (secrets, secrets.with_name(".env")):
+            path.write_text('touch "$FIXTURE/sourced"\n')
         # Short, so a watchdog orphaned by a killed run does not linger.
         self.env = dict(os.environ, FIXTURE=str(self.root), DOTUP_STEP_TIMEOUT="20",
+                        OP_SERVICE_ACCOUNT_TOKEN="fixture", HF_TOKEN="fixture", NTFY_TOPIC="fixture",
                         SHELL="/bin/zsh", ZSH_CUSTOM=str(self.root / ".oh-my-zsh/custom"),
                         COMPOSIO_INSTALL_DIR=str(self.root / ".composio"),
                         PATH=f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin")
@@ -169,15 +181,56 @@ exit 0
         # Later steps still ran.
         self.assertIn("prune -y node npm:@openai/codex", self.calls("mise"))
 
-    def test_new_failure_pushes_once(self):
+    def test_failure_is_handed_to_the_alert_check(self):
         (self.root / "fail").touch()
         self.assertEqual(self.run_dotup("--force").returncode, 1)
-        self.assertEqual(len(self.calls("ntfy")), 1)
-        self.assertIn("dotup failed on", self.calls("ntfy")[0])
-        self.assertIn("ntfy.sh/test-topic", self.calls("ntfy")[0])
-        # The hourly retry of the same failure stays quiet.
+        self.assertEqual(self.calls("health"), ["check", "alert claude"])
+        (self.root / "fail").unlink()
+        (self.state / "last-alert").touch()
+        self.assertEqual(self.run_dotup("--force").returncode, 0)
+        self.assertFalse((self.state / "last-alert").exists())
+
+    def test_failed_health_check_fails_the_run(self):
+        (self.root / "unhealthy").touch()
         self.assertEqual(self.run_dotup("--force").returncode, 1)
-        self.assertEqual(len(self.calls("ntfy")), 1)
+        self.assertEqual(self.calls("health")[-1], "alert health")
+
+    def test_installers_never_see_or_load_credentials(self):
+        self.assertEqual(self.run_dotup("--force").returncode, 0)
+        self.assertFalse((self.root / "sourced").exists())
+
+    def test_source_update_keeps_a_copy_of_overwritten_drift(self):
+        (self.root / "drift").write_text("-local setting\n")
+        self.assertEqual(self.run_dotup("--force").returncode, 0)
+        kept = self.state / "overwritten.diff"
+        self.assertEqual(kept.read_text(), "-local setting\n")
+        self.assertEqual(kept.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(self.calls("chezmoi")[-1].endswith("--no-tty apply --force"))
+        # A run without drift keeps the last useful copy.
+        (self.root / "drift").unlink()
+        self.assertEqual(self.run_dotup("--force").returncode, 0)
+        self.assertEqual(kept.read_text(), "-local setting\n")
+
+    def test_failed_pull_does_not_apply(self):
+        (self.root / "no-network").touch()
+        self.assertEqual(self.run_dotup("--force").returncode, 1)
+        self.assertEqual(self.calls("chezmoi"), [])
+        self.assertIn("alert chezmoi", self.calls("health"))
+
+    def test_unfinished_edits_hold_the_source_then_fail(self):
+        (self.root / "dirty").touch()
+        result = self.run_dotup("--force")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("source update on hold", result.stdout)
+        self.assertEqual(self.calls("git") + self.calls("chezmoi"), [])
+        held = self.state / "source-held"
+        old = time.time() - 4 * 86400
+        os.utime(held, (old, old))
+        self.assertEqual(self.run_dotup("--force").returncode, 1)
+        self.assertEqual(self.calls("chezmoi"), [])
+        (self.root / "dirty").unlink()
+        self.assertEqual(self.run_dotup("--force").returncode, 0)
+        self.assertFalse(held.exists())
 
     def test_node_and_codex_upgrade_without_pruning_running_versions(self):
         result = self.run_dotup("--force")
@@ -191,6 +244,7 @@ exit 0
         self.assertEqual([c for c in mise if c.startswith("upgrade")], [
             "upgrade -y --no-prune npm:@openai/codex",
             "upgrade -y --no-prune node",
+            "upgrade -y --no-prune python",
             "upgrade -y npm:gh-axi npm:tasks-axi npm:quota-axi "
             "npm:chrome-devtools-axi npm:lavish-axi",
         ])
@@ -235,13 +289,13 @@ echo "$*" >> "$FIXTURE/mise-calls"
     def test_existing_tailscale_app_does_not_invoke_brew_install(self):
         source = (REPO / ".chezmoiscripts/run_onchange_before_02-install-packages.sh.tmpl").read_text()
         # Exercise the laptop branch on either test host, with no config secrets.
-        rendered = subprocess.run(
-            ["chezmoi", "execute-template", "--override-data",
-             '{"chezmoi":{"os":"darwin"},"machine_type":"mac-personal"}'],
-            input=source, text=True, capture_output=True, check=True).stdout
+        from test_machine_inventory import render
+        rendered = render("mac-personal", "darwin", source)
         apps = self.root / "Applications"
         (apps / "Tailscale.app").mkdir(parents=True)
-        (apps / "Karabiner-Elements.app").mkdir()
+        for name in ("Karabiner-Elements", "Infinitary", "Herdr", "iTerm", "Ghostty"):
+            (apps / f"{name}.app").mkdir()
+        self.write_command("herdr-core", "exit 0\n")
         self.write_command("brew", 'echo "$*" >> "$FIXTURE/brew-calls"\n')
         self.write_command("bun", "exit 0\n")
         composio = self.root / ".composio/composio"

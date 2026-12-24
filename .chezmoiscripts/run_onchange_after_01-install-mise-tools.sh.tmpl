@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# mise config hash: {{ include "dot_config/mise/config.toml" | sha256sum }}
+# Reinstall when either the config template or this machine's tools change.
+# config: {{ include "dot_config/mise/config.toml.tmpl" | sha256sum }}
+# tools: {{ merge (dict) (get (index .machines .machine_type) "mise_tools" | default dict) .packages.mise_tools | toJson | sha256sum }}
 
 echo "==> Installing mise tools..."
 export PATH="$HOME/.local/bin:$PATH"

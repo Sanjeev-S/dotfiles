@@ -4,6 +4,9 @@
 .superpowers/
 secrets.sh
 .env
+op-token
+dot_config/dotfiles/private/
+dot_config/dotfiles/private_private/
 .claude/worktrees/
 .conductor/
 .pytest_cache/
