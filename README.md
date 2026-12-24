@@ -38,7 +38,7 @@ retries the next hour. Unfinished edits in `~/dotfiles` put the source update on
 hold. New shells show unresolved failures, and a push follows once updates are
 overdue. Claude Code and Codex follow new releases. Node and Python take patches
 only. No model runs in any of this. See [ADR 0010](docs/adr/0010-maintenance.md),
-which also says what an agent may fix without asking.
+which also says how an agent should judge what to fix.
 
 ### Outside alarm
 
