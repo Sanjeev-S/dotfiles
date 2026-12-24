@@ -40,6 +40,17 @@ overdue. Claude Code and Codex follow new releases. Node and Python take patches
 only. No model runs in any of this. See [ADR 0010](docs/adr/0010-maintenance.md),
 which also says what an agent may fix without asking.
 
+### Outside alarm
+
+A machine that is off or stuck cannot report itself, so every clean run pings
+[healthchecks.io](https://healthchecks.io), which emails after a long silence. On
+a rebuilt machine, copy its ping URL from there and save it outside the repo:
+
+```bash
+(umask 077 && pbpaste > ~/.config/dotfiles/ping-url)   # or paste with cat on Linux
+dot-health ping && dot-health status
+```
+
 ### Offline tests
 
 ```bash

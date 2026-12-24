@@ -4,6 +4,7 @@
 dot-health check        verify the main tools run on their pinned lines, and
                         push once when a newer runtime line needs a decision
 dot-health alert STEPS  push if updates are overdue, at most once a day
+dot-health ping         tell the outside alarm that this machine just updated
 dot-health status       print this machine's state as JSON, exit 1 if overdue
 """
 import json
@@ -13,10 +14,13 @@ import re
 import subprocess
 import sys
 import time
+import urllib.request
 
 HOME = Path.home()
 STATE = HOME / ".local/state/dotup"
 RUNTIMES = ("node", "python")
+# Local and private: this repo is public, and anyone with the URL could ping it.
+PING_URL = HOME / ".config/dotfiles/ping-url"
 
 
 def read(path):
@@ -105,6 +109,32 @@ def alert(steps):
     return 0
 
 
+def ping_url():
+    try:
+        url = PING_URL.read_text().strip()
+    except OSError:
+        return None
+    return url if re.fullmatch(r"https://hc-ping\.com/[0-9a-f-]{36}", url) else None
+
+
+def ping():
+    url = ping_url()
+    if not url:
+        print("dot-health: no outside alarm configured, see README")
+        return 0
+    for wait in (0, 5, 15):
+        time.sleep(wait)
+        try:
+            with urllib.request.urlopen(url, data=b"", timeout=10) as response:
+                # An unknown check also answers 200, with a different body.
+                if response.read(100).strip() == b"OK":
+                    return 0
+        except (OSError, ValueError):
+            pass
+    print("dot-health: the outside alarm did not accept the ping")
+    return 0
+
+
 def status():
     late = overdue()
     print(json.dumps({
@@ -112,7 +142,8 @@ def status():
         "overdue": late,
         "hours_since_success": hours_since("last-success"),
         "failed": [step for step in read(STATE / "last-failure").get("failed", "").split(",") if step],
-        "can_alert": any((HOME / ".config/dotfiles" / name).exists() for name in ("private/op-token", ".env")),
+        "account_configured": any((HOME / ".config/dotfiles" / name).exists() for name in ("private/op-token", ".env")),
+        "outside_alarm": ping_url() is not None,
         "source_held_hours": hours_since("source-held"),
         "revision": output("git", "-C", str(HOME / "dotfiles"), "rev-parse", "--short", "HEAD").strip() or None,
         **read(STATE / "versions.json"),
@@ -126,6 +157,8 @@ if __name__ == "__main__":
         sys.exit(check())
     if len(sys.argv) == 3 and sys.argv[1] == "alert":
         sys.exit(alert(sys.argv[2]))
+    if sys.argv[1:] == ["ping"]:
+        sys.exit(ping())
     if sys.argv[1:] == ["status"]:
         sys.exit(status())
     sys.exit(__doc__)

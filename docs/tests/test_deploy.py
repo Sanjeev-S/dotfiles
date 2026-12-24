@@ -98,6 +98,20 @@ class DeployTests(unittest.TestCase):
         self.assertEqual(len(self.records()), 1)
         self.assertIn("alias mine=true", self.records()[0].read_text())
 
+    def test_retries_of_a_failing_apply_keep_older_records(self):
+        self.update()
+        for record in self.records():
+            record.unlink()
+        mine = self.state / "overwritten-20200101-000000.diff"
+        mine.write_text("alias mine=true\n")
+        aliases = self.home / ".aliases"
+        for _ in range(3):  # The same difference, seen again after each failure.
+            aliases.write_text("same local change\n")
+            self.update()
+            time.sleep(1.1)
+        self.assertEqual(len(self.records()), 2)
+        self.assertEqual(self.records()[0], mine)
+
 
 if __name__ == "__main__":
     unittest.main()

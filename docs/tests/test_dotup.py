@@ -185,11 +185,12 @@ exit 0
     def test_failure_is_handed_to_the_alert_check(self):
         (self.root / "fail").touch()
         self.assertEqual(self.run_dotup("--force").returncode, 1)
-        self.assertEqual(self.calls("health"), ["check", "alert claude"])
+        self.assertEqual(self.calls("health"), ["check", "alert claude"])  # And no ping.
         (self.root / "fail").unlink()
         (self.state / "last-alert").touch()
         self.assertEqual(self.run_dotup("--force").returncode, 0)
         self.assertFalse((self.state / "last-alert").exists())
+        self.assertEqual(self.calls("health")[-1], "ping")
 
     def test_failed_health_check_fails_the_run(self):
         (self.root / "unhealthy").touch()

@@ -1,11 +1,15 @@
 """Exercise dot-health with fake tools in a disposable home."""
+import io
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stdout
+from unittest.mock import patch
 
 
 HELPER = Path(__file__).resolve().parents[2] / "dot_local/bin/executable_dot-health"
@@ -98,6 +102,26 @@ class HealthTests(unittest.TestCase):
         (self.home / "offline").unlink()
         self.run_health("alert", "chezmoi")
         self.assertTrue((self.state / "last-alert").exists())
+
+    def ping(self, *answers):
+        """Run the real function with the network and the waits replaced."""
+        replies = [a if isinstance(a, Exception) else io.BytesIO(a) for a in answers]
+        out = io.StringIO()
+        with patch.dict(os.environ, HOME=str(self.home)), patch("time.sleep"), redirect_stdout(out), \
+                patch("urllib.request.urlopen", side_effect=replies) as opened:
+            self.assertEqual(runpy.run_path(str(HELPER))["ping"](), 0)
+        return [call.args[0] for call in opened.call_args_list], out.getvalue()
+
+    def test_ping_goes_only_to_a_valid_private_address(self):
+        address = self.home / ".config/dotfiles/ping-url"
+        self.assertIn("no outside alarm", self.ping()[1])
+        address.write_text("https://example.invalid/" + "0" * 36)
+        self.assertEqual(self.ping()[0], [])
+        url = "https://hc-ping.com/00000000-0000-0000-0000-000000000000"
+        address.write_text(url + "\n")
+        self.assertEqual(self.ping(OSError(), b"OK"), ([url, url], ""))
+        self.assertIn("did not accept", self.ping(*[b"OK (not found)"] * 3)[1])
+        self.assertTrue(json.loads(self.run_health("status").stdout)["outside_alarm"])
 
     def test_status_reports_silence_as_overdue(self):
         self.age("last-success", 1)

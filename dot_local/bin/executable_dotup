@@ -112,7 +112,7 @@ run_step() {
 # Unfinished edits in the checkout are never applied or stashed. They put the
 # source update on hold, which only counts as a failure after three days.
 update_source() {
-  local repo="$HOME/dotfiles" held="$STATE_DIR/source-held" drift="$STATE_DIR/drift.tmp" changes
+  local repo="$HOME/dotfiles" held="$STATE_DIR/source-held" drift="$STATE_DIR/drift.tmp" changes newest
   changes=$(git -C "$repo" status --porcelain -- . ':(exclude)docs/research') || return 1
   if [ -n "$changes" ] || [ "$(git -C "$repo" symbolic-ref -q --short HEAD)" != main ]; then
     [ -f "$held" ] || touch "$held"
@@ -129,7 +129,10 @@ update_source() {
   chezmoi --source "$repo" --no-tty --no-pager diff --exclude=scripts > "$drift" 2>/dev/null || \
     echo "    could not fully record local changes before applying"
   GIT_TERMINAL_PROMPT=0 git -C "$repo" pull --ff-only origin main || return 1
-  if [ -s "$drift" ]; then
+  # A failing apply sees the same difference every hour. Record it once, or the
+  # retries would push out the older records.
+  newest=$(printf '%s\n' "$STATE_DIR"/overwritten-*.diff | sort -r | head -n 1)
+  if [ -s "$drift" ] && ! cmp -s "$drift" "$newest"; then
     mv -f "$drift" "$STATE_DIR/overwritten-$(date +%Y%m%d-%H%M%S).diff"
     # Timestamps sort by name. Keep the newest ten.
     printf '%s\n' "$STATE_DIR"/overwritten-*.diff | sort -r | tail -n +11 | while IFS= read -r old; do rm -f "$old"; done
@@ -218,6 +221,8 @@ if [ ${#failed[@]} -eq 0 ]; then
   rm -f "$LAST_FAILURE" "$STATE_DIR/last-alert"
   touch "$LAST_SUCCESS"
   echo "==> dotup ok"
+  # Tells the outside alarm this machine is alive. Silence is what alerts.
+  "$HOME/.local/bin/dot-health" ping 9>&-
   exit 0
 fi
 

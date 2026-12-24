@@ -29,7 +29,14 @@ when something is wrong or a person asks.
 
 `dot-health status` prints a machine's state as JSON. It works over SSH and is
 the first thing an agent should read. It treats silence as overdue, but a dead
-scheduler cannot report itself. Something outside the machine must notice that.
+scheduler or a powered-off machine cannot report itself. Neither can a machine
+whose 1Password account broke, because the push needs that account.
+
+So each clean run also pings its own [healthchecks.io](https://healthchecks.io)
+check, which emails the owner after 36 hours of silence from a dev box or seven
+days from the laptop. The free plan covers 20 checks. Pinging Claude Duet instead
+is not possible, and having it poll would spend quota every day and stop at a
+usage limit. The address stays in `~/.config/dotfiles/ping-url`, outside the repo.
 
 ## What an agent may do
 

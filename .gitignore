@@ -5,6 +5,7 @@
 secrets.sh
 .env
 op-token
+ping-url
 dot_config/private_dotfiles/private/
 dot_config/private_dotfiles/private_private/
 .claude/worktrees/
