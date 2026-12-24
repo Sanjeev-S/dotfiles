@@ -5,8 +5,8 @@
 secrets.sh
 .env
 op-token
-dot_config/dotfiles/private/
-dot_config/dotfiles/private_private/
+dot_config/private_dotfiles/private/
+dot_config/private_dotfiles/private_private/
 .claude/worktrees/
 .conductor/
 .pytest_cache/

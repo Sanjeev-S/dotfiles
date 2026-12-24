@@ -112,7 +112,7 @@ run_step() {
 # Unfinished edits in the checkout are never applied or stashed. They put the
 # source update on hold, which only counts as a failure after three days.
 update_source() {
-  local repo="$HOME/dotfiles" held="$STATE_DIR/source-held" overwritten="$STATE_DIR/overwritten.diff" changes
+  local repo="$HOME/dotfiles" held="$STATE_DIR/source-held" drift="$STATE_DIR/drift.tmp" changes
   changes=$(git -C "$repo" status --porcelain -- . ':(exclude)docs/research') || return 1
   if [ -n "$changes" ] || [ "$(git -C "$repo" symbolic-ref -q --short HEAD)" != main ]; then
     [ -f "$held" ] || touch "$held"
@@ -121,14 +121,20 @@ update_source() {
     return
   fi
   rm -f "$held"
-  GIT_TERMINAL_PROMPT=0 git -C "$repo" pull --ff-only origin main || return 1
   # The repo wins: apps rewrite their own managed config, and an unforced apply
   # would stop at the first such file on every run. Keep what gets replaced.
-  (umask 077; chezmoi --source "$repo" --no-tty --no-pager diff --exclude=scripts > "$overwritten.tmp" 2>/dev/null)
-  if [ -s "$overwritten.tmp" ]; then
-    mv -f "$overwritten.tmp" "$overwritten"
+  # Compare before pulling, so upstream changes are not mistaken for local ones.
+  # Do not set a umask here: chezmoi would report every file mode as changed.
+  install -m 600 /dev/null "$drift" || return 1
+  chezmoi --source "$repo" --no-tty --no-pager diff --exclude=scripts > "$drift" 2>/dev/null || \
+    echo "    could not fully record local changes before applying"
+  GIT_TERMINAL_PROMPT=0 git -C "$repo" pull --ff-only origin main || return 1
+  if [ -s "$drift" ]; then
+    mv -f "$drift" "$STATE_DIR/overwritten-$(date +%Y%m%d-%H%M%S).diff"
+    # Timestamps sort by name. Keep the newest ten.
+    printf '%s\n' "$STATE_DIR"/overwritten-*.diff | sort -r | tail -n +11 | while IFS= read -r old; do rm -f "$old"; done
   else
-    rm -f "$overwritten.tmp"
+    rm -f "$drift"
   fi
   chezmoi --source "$repo" --no-tty apply --force
 }

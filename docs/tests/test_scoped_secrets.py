@@ -34,6 +34,7 @@ class ScopedSecretsTests(unittest.TestCase):
             "RUNPOD_S3_SECRET_KEY": "stale", "EXTRA": "op://Other/item/field",
         }, clear=True))
         self.run = self.stub(patch("subprocess.run"))
+        self.run.return_value.stdout = b"fixture-topic"
         self.execute = self.stub(patch("os.execve", side_effect=Launched))
         self.https = self.stub(patch("http.client.HTTPSConnection"))
         self.which = self.stub(patch("shutil.which", side_effect=lambda name, **kw:
@@ -89,7 +90,7 @@ class ScopedSecretsTests(unittest.TestCase):
             self.main(["--check"])
         self.run.assert_not_called()
 
-    def test_rotation_is_atomic_and_health_check_reads_no_items(self):
+    def test_rotation_is_atomic_and_health_check_reads_only_the_topic(self):
         self.install_fixture()
         self.run.side_effect = subprocess.CalledProcessError(1, "op")
         with self.assertRaises(subprocess.CalledProcessError):
@@ -101,12 +102,17 @@ class ScopedSecretsTests(unittest.TestCase):
         self.assertEqual(self.token.stat().st_mode & 0o777, 0o600)
         self.assertEqual(list(self.token.parent.iterdir()), [self.token])
         self.main(["--check"])
+        self.assertEqual([call.args[0][1:3] for call in self.run.call_args_list], [
+            ["vault", "get"], ["vault", "get"], ["read", "op://Dotfiles/ntfy-topic/credential"]])
         for call in self.run.call_args_list:
-            self.assertEqual(call.args[0], ["/usr/bin/op", "vault", "get", "Dotfiles"])
             self.assertEqual(call.kwargs["env"]["OP_SERVICE_ACCOUNT_TOKEN"], "ops_new_fixture")
             self.assertNotIn("OP_CONNECT_HOST", call.kwargs["env"])
             self.assertNotIn("HF_TOKEN", call.kwargs["env"])
             self.assertEqual(call.kwargs["stderr"], subprocess.DEVNULL)
+        # An emptied topic means alerts cannot be sent, so the check must fail.
+        self.run.return_value.stdout = b""
+        with self.assertRaises(SystemExit):
+            self.main(["--check"])
 
     def test_only_selected_refs_and_child_drops_token(self):
         self.install_fixture()
@@ -121,14 +127,14 @@ class ScopedSecretsTests(unittest.TestCase):
                 self.main(args)
             op, argv, env = self.execute.call_args.args
             self.assertEqual(op, "/usr/bin/op")
-            self.assertEqual(argv[:4], [op, "run", "--", "/usr/bin/env"])
+            self.assertEqual(argv[:5], [op, "run", "--no-masking", "--", "/usr/bin/env"])
             self.assertEqual(argv[-1], "a b")
             self.assertNotIn("ops_fake_fixture", repr(argv))
             self.assertEqual(env["OP_SERVICE_ACCOUNT_TOKEN"], "ops_fake_fixture")
             self.assertEqual(self.which.call_args.kwargs["path"].find("/project/bin"), -1)
             # Model /usr/bin/env -u NAME ... before the requested executable.
             child = env.copy()
-            for i in range(4, len(argv) - 2, 2):
+            for i in range(5, len(argv) - 2, 2):
                 self.assertEqual(argv[i], "-u")
                 del child[argv[i + 1]]
             self.assertEqual(set(child), expected | {"HOME", "PATH"})

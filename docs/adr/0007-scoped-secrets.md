@@ -61,11 +61,16 @@ No legacy cache is rebuilt.
   `/usr/bin/env` removes the account token before starting the tool. The tool,
   its plugins and descendants receive the selected credentials. They can log
   or persist them, so review the tool, environment and project first.
-- `secrets-refresh` checks vault access without reading items. Notifications
+- `secrets-refresh` reads only the ntfy topic, which proves an alert could be
+  sent. Notifications
   resolve only the ntfy topic, using HTTPS directly to keep it out of command
   arguments. Without an account the check passes with a warning and
-  notifications report failure. A broken account fails the check. The mac-personal subscriber
-  waits locally for configuration and backs off 15 minutes after disconnects.
+  notifications report failure. A broken account fails the check. The
+  mac-personal subscriber waits locally for configuration. It reconnects after
+  15 seconds, or after 15 minutes if the last attempt failed within 5. Messages
+  sent in between reach the phone but not the Mac.
+- `op run` uses `--no-masking`. Masking pipes the output, which breaks prompts
+  and progress bars. A tool that prints its key will show it.
 - Each launch, notification or check needs network access and consumes
   1Password API quota. Avoid calling the launcher inside a tight loop.
   Rotated items take effect on the next invocation or subscriber reconnect.

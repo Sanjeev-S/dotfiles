@@ -15,7 +15,7 @@ import time
 TESTS = Path(__file__).resolve().parent
 SUITES = (
     "test_dotup", "test_machine_inventory", "test_scoped_secrets",
-    "test_health", "test_skill_sync",
+    "test_health", "test_skill_sync", "test_deploy",
 )
 TIMEOUT = 90
 SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
@@ -29,7 +29,7 @@ def run_suite(name):
         home, tmp, tools = root / "home", root / "tmp", root / "bin"
         for path in (home, tmp, tools):
             path.mkdir()
-        if name in ("test_dotup", "test_machine_inventory"):
+        if name in ("test_dotup", "test_machine_inventory", "test_deploy"):
             search = f"/opt/homebrew/bin:/usr/local/bin:{SYSTEM_PATH}:{Path.home()}/.local/bin"
             chezmoi = shutil.which("chezmoi", path=search)
             if not chezmoi:

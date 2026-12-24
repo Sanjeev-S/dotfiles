@@ -29,7 +29,7 @@ class HealthTests(unittest.TestCase):
         self.fake("codex", "echo codex-cli 0.180.0")
         self.fake("claude", "echo '2.1.358 (Claude Code)'")
         self.fake("mise", 'case "$2" in node@24) echo 24.25.0;; python@3) echo 3.12.9;; esac')
-        self.fake("dot-notify", 'echo "$2" >> "$HOME/sent"; [ ! -e "$HOME/offline" ]')
+        self.fake("dot-notify", '[ "$1" = "dotup failed" ] || echo "$2" >> "$HOME/news"; [ "$1" != "dotup failed" ] || echo "$2" >> "$HOME/sent"; [ ! -e "$HOME/offline" ]')
 
     def fake(self, name, body):
         path = self.bin / name
@@ -54,6 +54,21 @@ class HealthTests(unittest.TestCase):
         result = self.run_health("check")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(json.loads((self.state / "versions.json").read_text())["newer"], {"node": "24.25.0"})
+
+    def test_newer_line_is_announced_once(self):
+        news = self.home / "news"
+        (self.home / "offline").touch()
+        self.run_health("check")
+        (self.home / "offline").unlink()
+        for _ in range(3):
+            self.assertEqual(self.run_health("check").returncode, 0)
+        # One undelivered attempt, then one delivered. Patches stay quiet.
+        self.fake("mise", 'case "$2" in node@24) echo 24.25.3;; esac')
+        self.run_health("check")
+        self.assertEqual(news.read_text().splitlines(), ["mac-dev: node 24.25.0"] * 2)
+        self.fake("mise", 'case "$2" in node@24) echo 24.26.0;; esac')
+        self.run_health("check")
+        self.assertEqual(news.read_text().splitlines()[-1], "mac-dev: node 24.26.0")
 
     def test_missing_tool_or_wrong_line_fails(self):
         self.fake("node", "echo v24.2.0")  # Must not match the 24.24 line.

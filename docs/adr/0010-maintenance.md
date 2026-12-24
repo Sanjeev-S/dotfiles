@@ -13,11 +13,12 @@ when something is wrong or a person asks.
   other than main, put the source update on hold. They are never stashed or
   applied. A hold counts as a failure after three days.
 - **The repo wins.** Apps rewrite their own managed config, and an unforced
-  apply stops at the first such file. The apply is forced. The differences it
-  replaced are kept in `~/.local/state/dotup/overwritten.diff`.
+  apply stops at the first such file. The apply is forced. Local
+  changes it replaced are kept in `~/.local/state/dotup/overwritten-*.diff`, the
+  newest ten.
 - **Pinned runtimes.** Node and Python take patches within the line set in
-  [machines.yaml](../../.chezmoidata/machines.yaml). `dot-health` records a newer
-  line. Moving a pin is the owner's decision. Node usually ships fixes only in
+  [machines.yaml](../../.chezmoidata/machines.yaml). `dot-health` pushes once
+  when a newer line appears. Moving a pin is the owner's decision. Node usually ships fixes only in
   its next minor, so do not leave that pin for long.
 - **Health.** `dot-health check` runs the main tools and compares the runtimes
   with their pins.
@@ -36,7 +37,7 @@ The owner settled this on 2026-12-24.
 
 | Without asking | Ask first |
 | --- | --- |
-| Read status, logs and `overwritten.diff` | Add or remove a tool, service or feature |
+| Read status, logs and the `overwritten-*.diff` files | Add or remove a tool, service or feature |
 | Rerun `dotup --force`, `sync-skills`, `mise reshim` | Move a runtime to a new minor or major |
 | Merge a fix to main that restores existing behavior, once the offline tests pass | Touch credentials, permissions, SSH, Tailscale or sudo |
 | | Delete data, discard edits, kill processes, reboot |

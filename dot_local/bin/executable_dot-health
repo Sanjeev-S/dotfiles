@@ -1,7 +1,8 @@
 #!/usr/bin/python3 -I
 """Plain checks for this machine. No model, no repairs, no log contents.
 
-dot-health check        verify the main tools run on their pinned lines
+dot-health check        verify the main tools run on their pinned lines, and
+                        push once when a newer runtime line needs a decision
 dot-health alert STEPS  push if updates are overdue, at most once a day
 dot-health status       print this machine's state as JSON, exit 1 if overdue
 """
@@ -54,6 +55,19 @@ def version(text):
     return found[0] if found else None
 
 
+def line(text):
+    return (text or "").split(".")[:2]
+
+
+def push(title, message):
+    name = machine().get("machine_type", "unknown machine")
+    try:
+        return subprocess.run([HOME / ".local/bin/dot-notify", title, f"{name}: {message}"],
+                              timeout=60, stdin=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def check():
     pins = machine().get("mise_tools", {})
     versions = {name: version(output(name, "--version")) for name in (*RUNTIMES, "codex", "claude")}
@@ -66,8 +80,12 @@ def check():
         latest = version(output("mise", "latest", f"{name}@{pin.split('.')[0]}"))
         if latest and not (latest + ".").startswith(pin + "."):
             newer[name] = latest
+    seen = read(STATE / "versions.json").get("announced", {})
+    fresh = {name: found for name, found in newer.items() if line(seen.get(name)) != line(found)}
+    if fresh and push("Runtime update to review", ", ".join(f"{name} {v}" for name, v in fresh.items())):
+        seen = {**seen, **fresh}
     temp = STATE / "versions.json.tmp"
-    temp.write_text(json.dumps({"versions": versions, "newer": newer}))
+    temp.write_text(json.dumps({"versions": versions, "newer": newer, "announced": seen}))
     temp.replace(STATE / "versions.json")
     for name in bad:
         print(f"dot-health: {name} is missing, broken or off its pinned line ({versions[name]})")
@@ -79,14 +97,8 @@ def alert(steps):
     if not overdue() or (since is not None and since < 23):
         return 0
     age = hours_since("last-success")
-    message = (f"{machine().get('machine_type', 'unknown machine')}: "
-               f"{'never updated' if age is None else f'no clean update for {age:.0f}h'}. Failing: {steps}")
-    try:
-        sent = subprocess.run([HOME / ".local/bin/dot-notify", "dotup failed", message],
-                              timeout=60, stdin=subprocess.DEVNULL).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        sent = False
-    if sent:
+    late = "never updated" if age is None else f"no clean update for {age:.0f}h"
+    if push("dotup failed", f"{late}. Failing: {steps}"):
         (STATE / "last-alert").touch()
     else:
         print("dot-health: alert not delivered, will retry on the next run")
@@ -100,6 +112,7 @@ def status():
         "overdue": late,
         "hours_since_success": hours_since("last-success"),
         "failed": [step for step in read(STATE / "last-failure").get("failed", "").split(",") if step],
+        "can_alert": any((HOME / ".config/dotfiles" / name).exists() for name in ("private/op-token", ".env")),
         "source_held_hours": hours_since("source-held"),
         "revision": output("git", "-C", str(HOME / "dotfiles"), "rev-parse", "--short", "HEAD").strip() or None,
         **read(STATE / "versions.json"),

@@ -30,7 +30,7 @@ class DotupTests(unittest.TestCase):
 case "$3" in
   symbolic-ref) echo main ;;
   status) [ ! -e "$FIXTURE/dirty" ] || echo " M local" ;;
-  pull) echo "$*" >> "$FIXTURE/git-calls"; [ ! -e "$FIXTURE/no-network" ] ;;
+  pull) echo pull >> "$FIXTURE/order"; echo "$*" >> "$FIXTURE/git-calls"; [ ! -e "$FIXTURE/no-network" ] ;;
 esac
 ''')
         self.write_command("dot-health", '''
@@ -40,7 +40,8 @@ echo "$*" >> "$FIXTURE/health-calls"
         self.write_command("chezmoi", '''
 [ -z "$OP_SERVICE_ACCOUNT_TOKEN$HF_TOKEN$NTFY_TOPIC" ] || exit 21
 echo "$*" >> "$FIXTURE/chezmoi-calls"
-case "$*" in *" diff "*) cat "$FIXTURE/drift" 2>/dev/null; exit 0 ;; esac
+case "$*" in *" diff "*) echo diff >> "$FIXTURE/order"; cat "$FIXTURE/drift" 2>/dev/null; exit 0 ;; esac
+echo apply >> "$FIXTURE/order"
 echo entered >> "$FIXTURE/entries"
 touch "$FIXTURE/entered"
 while [ -e "$FIXTURE/hold" ]; do sleep 0.05; done
@@ -201,20 +202,27 @@ exit 0
 
     def test_source_update_keeps_a_copy_of_overwritten_drift(self):
         (self.root / "drift").write_text("-local setting\n")
+        for day in range(12):
+            (self.state / f"overwritten-202001{day + 10}-000000.diff").write_text("old\n")
         self.assertEqual(self.run_dotup("--force").returncode, 0)
-        kept = self.state / "overwritten.diff"
-        self.assertEqual(kept.read_text(), "-local setting\n")
-        self.assertEqual(kept.stat().st_mode & 0o777, 0o600)
+        kept = sorted(self.state.glob("overwritten-*.diff"))
+        self.assertEqual(len(kept), 10)
+        self.assertEqual(kept[-1].read_text(), "-local setting\n")
+        self.assertEqual(kept[-1].stat().st_mode & 0o777, 0o600)
+        # Recorded before the pull, so it never holds upstream changes.
+        self.assertIn(" diff ", self.calls("chezmoi")[0])
+        self.assertEqual((self.root / "order").read_text().split(), ["diff", "pull", "apply"])
         self.assertTrue(self.calls("chezmoi")[-1].endswith("--no-tty apply --force"))
-        # A run without drift keeps the last useful copy.
+        # A run without drift adds and removes nothing.
         (self.root / "drift").unlink()
         self.assertEqual(self.run_dotup("--force").returncode, 0)
-        self.assertEqual(kept.read_text(), "-local setting\n")
+        self.assertEqual(sorted(self.state.glob("overwritten-*.diff")), kept)
 
     def test_failed_pull_does_not_apply(self):
         (self.root / "no-network").touch()
         self.assertEqual(self.run_dotup("--force").returncode, 1)
-        self.assertEqual(self.calls("chezmoi"), [])
+        self.assertFalse(any("apply" in call for call in self.calls("chezmoi")))
+        self.assertEqual(list(self.state.glob("overwritten-*")), [])
         self.assertIn("alert chezmoi", self.calls("health"))
 
     def test_unfinished_edits_hold_the_source_then_fail(self):

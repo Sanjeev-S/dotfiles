@@ -25,7 +25,7 @@ This repo root IS the chezmoi source directory. Files use chezmoi naming convent
 | `dot_local/bin/` | `~/.local/bin/` | User scripts (`dotup`, `dot-health`, `dot-secrets`, `sync-skills`) |
 | `dot_config/mise/` | `~/.config/mise/` | mise tool versions (Node, Python, Codex, axi tools) |
 | `.chezmoidata/` | (template data) | Package, machine and skills inventories |
-| `dot_config/dotfiles/` | `~/.config/dotfiles/` | Rendered non-secret inventories |
+| `dot_config/private_dotfiles/` | `~/.config/dotfiles/` | Rendered non-secret inventories |
 | `dot_config/starship.toml` | `~/.config/starship.toml` | Prompt theme |
 | `dot_config/karabiner/` | `~/.config/karabiner/` | Karabiner-Elements keymaps (macOS only) |
 | `.chezmoiscripts/` | (not deployed) | Install scripts run by chezmoi |

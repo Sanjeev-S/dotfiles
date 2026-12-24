@@ -14,7 +14,7 @@ INFINITARY = ".chezmoitemplates/install-infinitary.sh"
 MISE = "dot_config/mise/config.toml.tmpl"
 HOOK = ".chezmoiscripts/run_onchange_after_01-install-mise-tools.sh.tmpl"
 PACKAGES = ".chezmoiscripts/run_onchange_before_02-install-packages.sh.tmpl"
-MANIFEST = "dot_config/dotfiles/machine.json.tmpl"
+MANIFEST = "dot_config/private_dotfiles/machine.json.tmpl"
 
 
 def render(machine_type, os_name, source, *, arch="arm64", inventory=None):
@@ -50,7 +50,7 @@ class MachineInventoryTests(unittest.TestCase):
             ("linux-dev", "linux", "amd64", "none"),
         ]:
             with self.subTest(machine=machine):
-                skills = (REPO / "dot_config/dotfiles/skills.json.tmpl").read_text()
+                skills = (REPO / "dot_config/private_dotfiles/skills.json.tmpl").read_text()
                 catalog = json.loads(render(machine, system, skills, arch=arch))
                 self.assertEqual(set(catalog["exclude"]), {"claude", "codex", "cursor"})
                 self.assertNotIn("academic-paper-reviewer", catalog["academic"])
